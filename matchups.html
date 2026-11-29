@@ -479,7 +479,7 @@
 (function(){
   var v = new URLSearchParams(location.search).get('nocache')
     || new URLSearchParams(location.search).get('v')
-    || '20261127-selfbeat2';
+    || '20261129-wkfill2';
   window.MATCHUP_BUILD = v;
   ['hq-share.js','2k-ratings-snapshot.js','nba-proj-consensus.js','nba-contracts-snapshot.js','team-needs.js','lock-in-dist.js'].forEach(function(src){
     document.write('<script src="'+src+'?v='+encodeURIComponent(v)+'"><\/script>');
@@ -2832,8 +2832,9 @@ function bankClearKind(scored, bank, style, dist, dow, mode){
 
 /* Good-not-great night that still deserves Lock: clears DOW floor and beats
    (or ties) every other realistic fill for this slot — e.g. role-player 37 at F
-   when nobody else is likely to top it. Stars/starters with games left always
-   wait for their own Bank (PG 34 / Tatum 39 with 3 left must not best-left). */
+   when nobody else is likely to top it. Stars/starters with games left wait on
+   Bank when on pace; behind 6-before-Fri pace or Fri–Sun they may best-left a
+   floor-clear night so open slots aren’t left for weekend scraps. */
 function isBestLeftLock(r, pack, slot, scored, gamesLeft){
   const s = scored != null ? Number(scored) : NaN;
   if (!r || !pack || !slot || !Number.isFinite(s)) return false;
@@ -2841,10 +2842,13 @@ function isBestLeftLock(r, pack, slot, scored, gamesLeft){
   const left = gamesLeft != null ? Number(gamesLeft) : 0;
   const mean = r.dist && r.dist.mean != null ? Number(r.dist.mean) : NaN;
   const style = r.bank && r.bank.style;
-  /* Paul / Tatum / Giannis-tier with more games — only meetsBank may Lock. */
-  if (left > 0 && isStarBankStyle(style)) return false;
-  /* Role players: night must already be a plus for THEM before beating rivals. */
-  if (left > 0 && Number.isFinite(mean) && s + 1e-9 < mean) return false;
+  /* On pace midweek: stars only Lock via meetsBank. Behind pace / weekend: best-left OK. */
+  if (left > 0 && isStarBankStyle(style) && !isLockFillPressure(pack)) return false;
+  /* Role players: night must already be a plus for THEM before beating rivals.
+     Fill pressure: floor-clear is enough (mean gate would block solid scraps). */
+  if (left > 0 && Number.isFinite(mean) && s + 1e-9 < mean && !isLockFillPressure(pack)){
+    return false;
+  }
   const lab = String(slot.label || '').toUpperCase();
   const rivalOpts = {subjectRow: r};
   const rival = bestRivalLockFp(pack, lab, r.pid, rivalOpts);
@@ -3227,13 +3231,54 @@ function nextTipMs(scout){
   return fromTip(row.tipIso, row.date);
 }
 
-/* Bank ≥ is a rounded integer. Stars/starters get 1 FP near-miss slack on the
-   *last* game of the week — soft near-miss with games left is opportunity cost.
+/* Bank ≥ is a rounded integer. Stars/starters get 1 FP near-miss slack.
+   On pace Mon–Thu: near-miss only on the *last* game (upside left = wait).
+   Behind lock pace (target 6 before Friday) or Fri–Sun: allow near-miss /
+   best-left with games left so solid nights bank before weekend scraps.
    Season/sample-best still banks. Fringe/stream stay exact.
    Absolute DOW floor (Mon 35 … Sun 29) still wins — never Lock below it.
    Roster-plan need/lock is display-only — Rec does NOT raise Bank ≥ to that flat
    bar (was forcing everyone to ~40 while chasing). */
 const BANK_CLOSE_STAR_FP = 1;
+/* 10 lock slots — hit this many before Friday so Fri–Sun aren’t forced scraps. */
+const LOCK_PACE_BEFORE_FRI = 6;
+
+function isWeekendFillPressure(dow){
+  const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
+  const d = ((Math.floor(day) % 7) + 7) % 7;
+  return d === 5 || d === 6 || d === 0; /* Fri, Sat, Sun */
+}
+
+function lockedStartLockCount(pack){
+  let n = 0;
+  (pack && pack.rows || []).forEach(r => {
+    if (!r || isBenchRow(r) || isIrRow(r) || isTaxiRow(r)) return;
+    if (r.locked || (r.lockPts != null && Number.isFinite(Number(r.lockPts)))) n++;
+    else if (r.pid != null && typeof isLocked === 'function' && isLocked(r.pid)) n++;
+  });
+  return n;
+}
+
+/* Cumulative locks by DOW — front-load to LOCK_PACE_BEFORE_FRI by Thu, finish weekend. */
+function lockPaceTarget(dow){
+  const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
+  const d = ((Math.floor(day) % 7) + 7) % 7;
+  if (d === 1) return 2; /* Mon */
+  if (d === 2) return 3; /* Tue */
+  if (d === 3) return 5; /* Wed */
+  if (d === 4) return LOCK_PACE_BEFORE_FRI; /* Thu = 6 before Friday */
+  if (d === 5) return 8; /* Fri */
+  if (d === 6) return 9; /* Sat */
+  return 10; /* Sun */
+}
+
+/* Weekend always; midweek when locked starts trail the 6-before-Friday pace. */
+function isLockFillPressure(pack, dow){
+  const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
+  if (isWeekendFillPressure(day)) return true;
+  if (!pack) return false;
+  return lockedStartLockCount(pack) < lockPaceTarget(day);
+}
 
 function packWeekPlanMode(pack){
   return (pack && pack.opts && pack.opts.weekPlanMode) || null;
@@ -3323,7 +3368,7 @@ function nearFloorPhrase(scored, dow){
     + ' (within ' + FLOOR_CLOSE_FP + ')';
 }
 
-function meetsBank(scored, bank, style, dist, dow, mode, gamesLeft){
+function meetsBank(scored, bank, style, dist, dow, mode, gamesLeft, pack){
   const s = scored != null ? Number(scored) : NaN;
   if (!Number.isFinite(s)) return false;
   const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
@@ -3332,10 +3377,11 @@ function meetsBank(scored, bank, style, dist, dow, mode, gamesLeft){
   const eff = bank != null && Number.isFinite(Number(bank)) ? Number(bank) : NaN;
   const close = bankCloseFp(style, mode);
   if (Number.isFinite(eff) && s + 1e-9 >= eff) return true;
-  /* Near-miss only when no games left — soft ≈Bank with upside left waits. */
+  /* Near-miss: last game always; behind 6-before-Fri pace or Fri–Sun also. */
   if (Number.isFinite(eff) && close > 0 && s + 1e-9 >= eff - close){
     const left = gamesLeft != null ? Number(gamesLeft) : 0;
     if (!(left > 0)) return true;
+    if (isLockFillPressure(pack, day)) return true;
     return false;
   }
   /* Season/sample high still banks for stars/starters. */
@@ -3382,7 +3428,7 @@ function isBankableNow(r, pack){
   const scored = latestLockableFp(r);
   const bank = r && r.bank && r.bank.mark != null ? Number(r.bank.mark) : null;
   return meetsBank(scored, bank, r && r.bank && r.bank.style, r && r.dist,
-    null, packWeekPlanMode(pack), rowGamesLeft(r));
+    null, packWeekPlanMode(pack), rowGamesLeft(r), pack);
 }
 
 function isBenchRow(r){
@@ -3457,7 +3503,7 @@ function outNightWorthKeeping(r, pack){
   if (pack && isBankableNow(r, pack)) return true;
   const bank = r.bank && r.bank.mark != null ? Number(r.bank.mark) : null;
   return meetsBank(scored, bank, r.bank && r.bank.style, r.dist,
-    null, packWeekPlanMode(pack), rowGamesLeft(r));
+    null, packWeekPlanMode(pack), rowGamesLeft(r), pack);
 }
 
 function isRuledOutStart(r, pack){
@@ -4092,7 +4138,7 @@ function starterTipOpportunityOpen(starter, nowMs, pack){
   /* Tip window closed with a miss — slot free for later higher-Avg benches. */
   if (scored != null && bank != null
     && !meetsBank(scored, bank, starter.bank && starter.bank.style, starter.dist,
-      null, packWeekPlanMode(pack), rowGamesLeft(starter))) return false;
+      null, packWeekPlanMode(pack), rowGamesLeft(starter), pack)) return false;
   return false;
 }
 
@@ -4282,7 +4328,7 @@ function buildRecRaw(r, pack, opts){
         cls: 'rec-switch'
       };
     }
-    if (meetsBank(scored, bank, bankStyle, r.dist, null, weekMode, gamesLeft)){
+    if (meetsBank(scored, bank, bankStyle, r.dist, null, weekMode, gamesLeft, pack)){
       if (slot){
         return {
           action: 'switch',
@@ -4351,7 +4397,7 @@ function buildRecRaw(r, pack, opts){
       };
     }
     /* Bench can’t lock — only starting slots bank. Point them at a start slot. */
-    const benchBankHit = meetsBank(scored, bank, bankStyle, r.dist, null, weekMode, gamesLeft);
+    const benchBankHit = meetsBank(scored, bank, bankStyle, r.dist, null, weekMode, gamesLeft, pack);
     const benchBestLeft = !benchBankHit && slot
       ? isBestLeftLock(r, pack, slot, scored, gamesLeft)
       : false;
@@ -4565,7 +4611,7 @@ function buildRecRaw(r, pack, opts){
      Beat-% always gates UTIL locks (1st→2nd→3rd cascade). For primary/flex,
      soft ≤35% / Bank ≤50% only when no UTIL overflow remains — otherwise bank
      anyway (rivals can still fill UTIL). */
-  const bankHit = meetsBank(scored, bank, bankStyle, r.dist, dowNow, weekMode, gamesLeft);
+  const bankHit = meetsBank(scored, bank, bankStyle, r.dist, dowNow, weekMode, gamesLeft, pack);
   const clearKind = bankHit
     ? bankClearKind(scored, bank, bankStyle, r.dist, dowNow, weekMode) : null;
   const bestLeft = !bankHit && slot
@@ -5588,7 +5634,7 @@ function buildWeekLockPlan(pack, opts){
     const rowNeed = packRecNeedPer(pack);
     const openSlots = openLockSlots(pack);
     const planSlot = lockSlotForPlayer(r, openSlots, pack);
-    const bankReady = meetsBank(scored, bank, style, r.dist, null, mode, gamesLeft);
+    const bankReady = meetsBank(scored, bank, style, r.dist, null, mode, gamesLeft, pack);
     const leftReady = !bankReady && planSlot
       ? isBestLeftLock(r, pack, planSlot, scored, gamesLeft)
       : false;
@@ -6052,7 +6098,10 @@ function render(){
     + 'then climbing ' + LOCK_FP_GOAL + '. Need/lock on the week plan is team pace only — Rec Bank ≥ stays personal. '
     + 'Under each name: last score (click to edit — sticky, API won’t overwrite) beside Avg (last 25), then next tip / games left. '
     + 'Rec shows Bank ≥; stars/starters near-miss (±' + BANK_CLOSE_STAR_FP
-    + ') only on their last game, or Lock a season/sample-best night. Fringe/stream need exact. '
+    + ') on their last game, when behind lock pace (target ' + LOCK_PACE_BEFORE_FRI
+    + ' locks before Friday: Mon 2 / Tue 3 / Wed 5 / Thu 6), or Fri–Sun fill pressure, '
+    + 'or Lock a season/sample-best night. Fringe/stream need exact. '
+    + 'Behind pace / Fri–Sun also lets stars best-left a floor-clear night so open slots aren’t left for weekend scraps. '
     + 'Absolute DOW floor: Mon 35 … Sat 30 … Sun 29 — usually never Lock below; last night within '
     + FLOOR_CLOSE_FP + ' of the floor can Lock when beat-% is soft-OK (or UTIL still open). '
     + 'Header FP is the sum of locked nights only (weekly goal ' + LOCK_FP_GOAL + '). '
