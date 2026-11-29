@@ -479,7 +479,7 @@
 (function(){
   var v = new URLSearchParams(location.search).get('nocache')
     || new URLSearchParams(location.search).get('v')
-    || '20261129-wkfill2';
+    || '20261129-lockboard1';
   window.MATCHUP_BUILD = v;
   ['hq-share.js','2k-ratings-snapshot.js','nba-proj-consensus.js','nba-contracts-snapshot.js','team-needs.js','lock-in-dist.js'].forEach(function(src){
     document.write('<script src="'+src+'?v='+encodeURIComponent(v)+'"><\/script>');
@@ -5156,12 +5156,18 @@ function renderAdvice(pair, leftPack, rightPack){
       + Math.round(Math.abs(weekPlan.vsWeekly)) + ' shy.'))
     + ' Edit the roster plan in the Week plan panel.</li>');
 
-  const focusPts = focusSide.points;
-  const oppPts = oppSide.points;
+  const focusPts = sideLockedFpTotal(focusSide);
+  const oppPts = sideLockedFpTotal(oppSide);
   const margin = focusPts - oppPts;
-  tips.push('<li><span class="tag lock">Scoreboard</span>Live <strong>'
+  const sleeperBits = (Number(focusSide.points) || 0) || (Number(oppSide.points) || 0)
+    ? (' · Sleeper '
+      + Math.round(Number(focusSide.points) || 0) + '–'
+      + Math.round(Number(oppSide.points) || 0))
+    : '';
+  tips.push('<li><span class="tag lock">Scoreboard</span>Locked <strong>'
     + Math.round(focusPts) + '</strong>–<strong>' + Math.round(oppPts) + '</strong> vs '
     + escapeHtml(oppSide.franchise.team)
+    + sleeperBits
     + (margin > 5 ? ' · you lead — protect banks, don’t force fringe nights.'
       : (margin < -5 ? ' · trailing — chase upside; fringe Bank ≥ still applies.'
         : ' · tight — bank quality nights only.'))
@@ -5494,6 +5500,26 @@ function lockedFpTotal(pack){
   }, 0);
 }
 
+/* Sum of Patio locked nights for a matchup side (not Sleeper week points). */
+function sideLockedFpTotal(side){
+  if (!side) return 0;
+  const seen = new Set();
+  let sum = 0;
+  function addPid(pid){
+    const id = String(pid || '');
+    if (!id || id === '0' || seen.has(id)) return;
+    seen.add(id);
+    const pts = lockedPtsFor(id);
+    if (pts != null && Number.isFinite(Number(pts))) sum += Number(pts);
+  }
+  (side.franchise && side.franchise.players || []).forEach(addPid);
+  const starters = (side.matchup && side.matchup.starters)
+    || (side.franchise && side.franchise.starters)
+    || [];
+  starters.forEach(addPid);
+  return sum;
+}
+
 function planTargetStorageKey(matchupId){
   return 'pb-matchup-plan-target:' + LEAGUE_ID
     + ':w' + String(state.week || '')
@@ -5521,13 +5547,13 @@ function savePlanTargetManual(matchupId, value){
   } catch (e){ /* ignore */ }
 }
 
-/* Score needed to beat the opponent: 1 more than their projected locks / live pts. */
+/* Score needed to beat the opponent: 1 more than their projected / locked FP. */
 function defaultBeatOpponentTarget(oppSide, oppPack){
   const oppPlan = oppPack ? buildWeekLockPlan(oppPack, {planTarget: null}) : null;
   const oppProj = oppPlan && Number.isFinite(Number(oppPlan.projected))
     ? Number(oppPlan.projected) : 0;
-  const live = oppSide && Number(oppSide.points);
-  const base = Math.max(oppProj, Number.isFinite(live) ? live : 0, 0);
+  const locked = sideLockedFpTotal(oppSide);
+  const base = Math.max(oppProj, Number.isFinite(locked) ? locked : 0, 0);
   return Math.max(1, Math.floor(base + 1e-9) + 1);
 }
 
@@ -6023,12 +6049,14 @@ function render(){
   const slate = document.getElementById('slate');
   slate.innerHTML = state.pairs.map(pair => {
     const a = pair.sides[0], b = pair.sides[1];
+    const aLock = Math.round(sideLockedFpTotal(a));
+    const bLock = Math.round(sideLockedFpTotal(b));
     const active = state.selectedPair && String(state.selectedPair.id) === String(pair.id);
     return '<button type="button" class="mu-card' + (active ? ' active' : '') + '" data-mid="' + pair.id + '">'
       + '<p class="vs">' + escapeHtml(a.franchise.team) + ' <span style="color:var(--ink-dim)">vs</span> '
       + escapeHtml(b.franchise.team) + '</p>'
-      + '<p class="score">' + Math.round(a.points) + ' — ' + Math.round(b.points) + '</p>'
-      + '<p class="sub">Matchup ' + pair.id + '</p>'
+      + '<p class="score">' + aLock + ' — ' + bLock + '</p>'
+      + '<p class="sub">Locked FP · Matchup ' + pair.id + '</p>'
       + '</button>';
   }).join('');
   slate.querySelectorAll('.mu-card').forEach(btn => {
@@ -6093,7 +6121,8 @@ function render(){
     + 'Pass = don’t bank this night; if the starter has 0 games left under floor/Bank, Rec Switches in a bench player with an upcoming tip to chase a lock for that slot (Pass only when no fill path). '
     + 'API scores alone never bank. '
     + 'Fantasy weeks are Monday–Sunday; games left = remaining logos in that week. '
-    + 'Roster plan is the editable beat-opponent target (auto = opp projected/live + 1). '
+    + 'Matchup cards + scoreboard show locked FP (sum of Patio lock-ins for each side), not Sleeper week points. '
+    + 'Roster plan is the editable beat-opponent target (auto = opp projected/locked + 1). '
     + 'Weekly goal stays ' + LOCK_FP_GOAL + '. Rec prioritizes beating the roster plan first, '
     + 'then climbing ' + LOCK_FP_GOAL + '. Need/lock on the week plan is team pace only — Rec Bank ≥ stays personal. '
     + 'Under each name: last score (click to edit — sticky, API won’t overwrite) beside Avg (last 25), then next tip / games left. '
