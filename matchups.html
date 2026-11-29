@@ -479,7 +479,7 @@
 (function(){
   var v = new URLSearchParams(location.search).get('nocache')
     || new URLSearchParams(location.search).get('v')
-    || '20261129-wkfill2';
+    || '20261129-sunbest1';
   window.MATCHUP_BUILD = v;
   ['hq-share.js','2k-ratings-snapshot.js','nba-proj-consensus.js','nba-contracts-snapshot.js','team-needs.js','lock-in-dist.js'].forEach(function(src){
     document.write('<script src="'+src+'?v='+encodeURIComponent(v)+'"><\/script>');
@@ -2856,6 +2856,56 @@ function isBestLeftLock(r, pack, slot, scored, gamesLeft){
   return s + 1e-9 >= Number(rival);
 }
 
+function isSundayDow(dow){
+  const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
+  return ((Math.floor(day) % 7) + 7) % 7 === 0;
+}
+
+/* Best unlockable scored night among starters who fit this slot — raw remaining
+   nights (no leftover filter, no DOW floor). Sunday fill compares these. */
+function bestRemainingScoredFp(pack, slotLabel, excludePid){
+  const lab = String(slotLabel || '').toUpperCase();
+  if (!lab || lab === 'BN') return null;
+  let best = null;
+  (pack && pack.rows || []).forEach(o => {
+    if (!o || String(o.pid) === String(excludePid)) return;
+    if (o.locked || isImmovable(o)) return;
+    if (isBenchRow(o) || isIrRow(o) || isTaxiRow(o)) return;
+    if (!fitsLockSlot(o.p, lab)) return;
+    const scored = latestLockableFp(o);
+    if (scored == null || !Number.isFinite(Number(scored))) return;
+    const n = Number(scored);
+    if (best == null || n > best) best = n;
+  });
+  return best;
+}
+
+/* Sunday trump: Lock the best remaining scored night for an open slot even
+   under Sun floor 29 — last day, open locks still need fills. Don’t trump if
+   they still have a tip coming (wait that night first). */
+function isSundayBestRemainingLock(r, pack, slot, scored, nowMs){
+  if (!isSundayDow()) return false;
+  if (!r || !pack || !slot) return false;
+  const s = scored != null ? Number(scored) : NaN;
+  if (!Number.isFinite(s)) return false;
+  const open = openLockSlots(pack);
+  if (!(open && open.length)) return false;
+  const now = nowMs != null ? Number(nowMs) : Date.now();
+  if (tipStillUpcoming(nextTipMs(r.scout), now)) return false;
+  const other = bestRemainingScoredFp(pack, slot.label, r.pid);
+  if (other == null) return true;
+  return s + 1e-9 >= other;
+}
+
+function sundayBestRemainingPhrase(scored, slot, r, pack){
+  const s = Number(scored);
+  const lab = String(slot && slot.label || '').toUpperCase() || 'slot';
+  const tag = isUtilSlotLabel(lab)
+    ? utilOrdinalTag(utilLockOrdinalFor(r, pack))
+    : lab;
+  return formatFp(s) + ' Sun best remaining @ ' + tag + ' · trumps floor';
+}
+
 function bestLeftLockPhrase(r, pack, slot, scored){
   const s = Number(scored);
   const lab = String(slot && slot.label || '').toUpperCase();
@@ -3236,7 +3286,8 @@ function nextTipMs(scout){
    Behind lock pace (target 6 before Friday) or Fri–Sun: allow near-miss /
    best-left with games left so solid nights bank before weekend scraps.
    Season/sample-best still banks. Fringe/stream stay exact.
-   Absolute DOW floor (Mon 35 … Sun 29) still wins — never Lock below it.
+   Absolute DOW floor (Mon 35 … Sun 29) usually wins — Sunday “best remaining”
+   may trump the floor when open slots still need fills and no tip is left.
    Roster-plan need/lock is display-only — Rec does NOT raise Bank ≥ to that flat
    bar (was forcing everyone to ~40 while chasing). */
 const BANK_CLOSE_STAR_FP = 1;
@@ -4515,9 +4566,9 @@ function buildRecRaw(r, pack, opts){
      the Sit slot only if this night isn’t locking. */
 
   /* Absolute DOW floor — usually never Lock below Mon…Sun min.
-     Exception: last night within 1 of the floor when beat-% says rivals
-     are unlikely to top it (or UTIL overflow remains) — e.g. Jabari 28
-     vs Sun 29 with ~28% chance beaten @ C. */
+     Exceptions: Sunday best-remaining (trumps floor when open slots need
+     fills and no tip left); last night within 1 of the floor when beat-%
+     is soft-OK / UTIL open — e.g. Jabari 28 vs Sun 29. */
   const dowNow = leagueDow(nowMs);
   const absMinNow = absoluteMinLockFp(dowNow);
   if (scored != null && absMinNow != null && Number(scored) + 1e-9 < absMinNow){
@@ -4539,6 +4590,29 @@ function buildRecRaw(r, pack, opts){
           + forfeitLockPhrase(r),
         cls: 'rec-switch'
       }, tipAltFloor, r);
+    }
+    /* Sunday best remaining — trump Sun floor when open locks still need fills. */
+    if (slot && isSundayBestRemainingLock(r, pack, slot, scored, nowMs)){
+      const beatOptsSun = {subjectRow: r, openSlots: open};
+      const sunBeatP = slotScoreBeatProb(
+        pack, slot.label, r.pid, scored, beatOptsSun
+      );
+      const curLab = r.slotLabel ? String(r.slotLabel).toUpperCase() : null;
+      const moved = curLab && slot.label !== curLab;
+      const moveBit = moved
+        ? (' · use ' + slot.label + (isUtilSlotLabel(curLab) ? ' not UTIL' : ''))
+        : '';
+      return attachLockSlotMeta({
+        action: 'lock',
+        label: 'Lock · ' + slot.label,
+        reason: sundayBestRemainingPhrase(scored, slot, r, pack)
+          + moveBit
+          + beatProbPhrase(r, pack, slot, scored, beatOptsSun)
+          + stayStartLockPhrase(r)
+          + (dayHint ? (' · ' + dayHint) : ' · bank now'),
+        cls: 'rec-lock',
+        beatProb: sunBeatP
+      }, slot);
     }
     if (gamesLeft > 0){
       return {
@@ -6104,6 +6178,8 @@ function render(){
     + 'Behind pace / Fri–Sun also lets stars best-left a floor-clear night so open slots aren’t left for weekend scraps. '
     + 'Absolute DOW floor: Mon 35 … Sat 30 … Sun 29 — usually never Lock below; last night within '
     + FLOOR_CLOSE_FP + ' of the floor can Lock when beat-% is soft-OK (or UTIL still open). '
+    + 'Sunday exception: best remaining scored night for an open slot Locks even under Sun floor '
+    + '(trumps floor) once that player has no tip left — fill open slots instead of Pass. '
     + 'Header FP is the sum of locked nights only (weekly goal ' + LOCK_FP_GOAL + '). '
     + 'Season lock avg by player first position (Guards / Forwards / Center) is display-only — Rec does not chase those numbers. '
     + 'Rec also Locks a good-not-great role-player night when it’s the best remaining fill for that slot — stars/starters with games left never best-left (they wait on Bank). '
