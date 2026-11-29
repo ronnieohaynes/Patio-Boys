@@ -479,7 +479,7 @@
 (function(){
   var v = new URLSearchParams(location.search).get('nocache')
     || new URLSearchParams(location.search).get('v')
-    || '20261127-selfbeat2';
+    || '20261129-wkfill1';
   window.MATCHUP_BUILD = v;
   ['hq-share.js','2k-ratings-snapshot.js','nba-proj-consensus.js','nba-contracts-snapshot.js','team-needs.js','lock-in-dist.js'].forEach(function(src){
     document.write('<script src="'+src+'?v='+encodeURIComponent(v)+'"><\/script>');
@@ -2832,8 +2832,9 @@ function bankClearKind(scored, bank, style, dist, dow, mode){
 
 /* Good-not-great night that still deserves Lock: clears DOW floor and beats
    (or ties) every other realistic fill for this slot — e.g. role-player 37 at F
-   when nobody else is likely to top it. Stars/starters with games left always
-   wait for their own Bank (PG 34 / Tatum 39 with 3 left must not best-left). */
+   when nobody else is likely to top it. Stars/starters with games left wait on
+   Bank midweek; Fri–Sun they may best-left a floor-clear night so open slots
+   aren’t left for weekend scraps. */
 function isBestLeftLock(r, pack, slot, scored, gamesLeft){
   const s = scored != null ? Number(scored) : NaN;
   if (!r || !pack || !slot || !Number.isFinite(s)) return false;
@@ -2841,10 +2842,13 @@ function isBestLeftLock(r, pack, slot, scored, gamesLeft){
   const left = gamesLeft != null ? Number(gamesLeft) : 0;
   const mean = r.dist && r.dist.mean != null ? Number(r.dist.mean) : NaN;
   const style = r.bank && r.bank.style;
-  /* Paul / Tatum / Giannis-tier with more games — only meetsBank may Lock. */
-  if (left > 0 && isStarBankStyle(style)) return false;
-  /* Role players: night must already be a plus for THEM before beating rivals. */
-  if (left > 0 && Number.isFinite(mean) && s + 1e-9 < mean) return false;
+  /* Midweek: stars only Lock via meetsBank. Weekend fill: allow best-left. */
+  if (left > 0 && isStarBankStyle(style) && !isWeekendFillPressure()) return false;
+  /* Role players: night must already be a plus for THEM before beating rivals.
+     Weekend fill: floor-clear is enough (mean gate would block solid scraps). */
+  if (left > 0 && Number.isFinite(mean) && s + 1e-9 < mean && !isWeekendFillPressure()){
+    return false;
+  }
   const lab = String(slot.label || '').toUpperCase();
   const rivalOpts = {subjectRow: r};
   const rival = bestRivalLockFp(pack, lab, r.pid, rivalOpts);
@@ -3227,13 +3231,23 @@ function nextTipMs(scout){
   return fromTip(row.tipIso, row.date);
 }
 
-/* Bank ≥ is a rounded integer. Stars/starters get 1 FP near-miss slack on the
-   *last* game of the week — soft near-miss with games left is opportunity cost.
+/* Bank ≥ is a rounded integer. Stars/starters get 1 FP near-miss slack.
+   Midweek Mon–Thu: near-miss only on the *last* game (upside left = wait).
+   Fri–Sun fill pressure: allow near-miss / best-left with games left so we
+   bank solid nights before weekend scraps fill open slots.
    Season/sample-best still banks. Fringe/stream stay exact.
    Absolute DOW floor (Mon 35 … Sun 29) still wins — never Lock below it.
    Roster-plan need/lock is display-only — Rec does NOT raise Bank ≥ to that flat
    bar (was forcing everyone to ~40 while chasing). */
 const BANK_CLOSE_STAR_FP = 1;
+
+/* Fri–Sun: open locks still need fills — prefer banking a floor-clear solid
+   night now over waiting for perfect Bank and locking 29–30 scraps later. */
+function isWeekendFillPressure(dow){
+  const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
+  const d = ((Math.floor(day) % 7) + 7) % 7;
+  return d === 5 || d === 6 || d === 0; /* Fri, Sat, Sun */
+}
 
 function packWeekPlanMode(pack){
   return (pack && pack.opts && pack.opts.weekPlanMode) || null;
@@ -3332,10 +3346,11 @@ function meetsBank(scored, bank, style, dist, dow, mode, gamesLeft){
   const eff = bank != null && Number.isFinite(Number(bank)) ? Number(bank) : NaN;
   const close = bankCloseFp(style, mode);
   if (Number.isFinite(eff) && s + 1e-9 >= eff) return true;
-  /* Near-miss only when no games left — soft ≈Bank with upside left waits. */
+  /* Near-miss: last game always; Fri–Sun also (fill before weekend scraps). */
   if (Number.isFinite(eff) && close > 0 && s + 1e-9 >= eff - close){
     const left = gamesLeft != null ? Number(gamesLeft) : 0;
     if (!(left > 0)) return true;
+    if (isWeekendFillPressure(day)) return true;
     return false;
   }
   /* Season/sample high still banks for stars/starters. */
@@ -6052,7 +6067,9 @@ function render(){
     + 'then climbing ' + LOCK_FP_GOAL + '. Need/lock on the week plan is team pace only — Rec Bank ≥ stays personal. '
     + 'Under each name: last score (click to edit — sticky, API won’t overwrite) beside Avg (last 25), then next tip / games left. '
     + 'Rec shows Bank ≥; stars/starters near-miss (±' + BANK_CLOSE_STAR_FP
-    + ') only on their last game, or Lock a season/sample-best night. Fringe/stream need exact. '
+    + ') on their last game, or Fri–Sun fill pressure (bank solid nights before weekend scraps), '
+    + 'or Lock a season/sample-best night. Fringe/stream need exact. '
+    + 'Fri–Sun also lets stars best-left a floor-clear night so open slots aren’t left for 29–30 scraps. '
     + 'Absolute DOW floor: Mon 35 … Sat 30 … Sun 29 — usually never Lock below; last night within '
     + FLOOR_CLOSE_FP + ' of the floor can Lock when beat-% is soft-OK (or UTIL still open). '
     + 'Header FP is the sum of locked nights only (weekly goal ' + LOCK_FP_GOAL + '). '
