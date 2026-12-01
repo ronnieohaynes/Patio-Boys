@@ -2881,12 +2881,11 @@ function openNonUtilFitsFor(r, openSlots, exceptIndex){
   });
 }
 
-/* Cost of parking HERE when a better unlocked teammate needs the slot more.
-   Leftovers-only rivals miss Giannis @ C (he still has PF/F) and JT @ PF
-   (he still has F) — so Vassell looks "best PF" and Jabari "best C" while
-   SG sits empty. Penalize steals when we have another primary/flex (or UTIL
-   path via falling off primary), or they have no other non-UTIL left.
-   Target board: Vassell → SG, Giannis → C, JT → SF/F, Jabari → F/UTIL. */
+/* Cost of parking HERE only when we have an *exclusive* alt a better
+   teammate cannot play — e.g. Vassell @ PF while SG is open (Giannis/JT
+   can't fill SG). Shared elig is a wash: Jabari + Giannis both C/PF →
+   Jabari banks C now (scarce path, same logic as Vassell @ SG); Giannis
+   takes the other spot when he tips. Do NOT reserve C for an unplayed star. */
 function lockSlotStealPenalty(r, slot, pack, openSlots){
   if (!r || !slot || !pack) return 0;
   const lab = String(slot.label || '').toUpperCase();
@@ -2901,21 +2900,18 @@ function lockSlotStealPenalty(r, slot, pack, openSlots){
     if (!fitsLockSlot(o.p, lab)) return;
     const theirThreat = rivalThreatMark(o);
     if (!(theirThreat > myThreat + 1e-9)) return;
-    const theirOtherFits = openNonUtilFitsFor(o, openSlots, slot.index);
-    /* Jabari @ C while Giannis unlocked → leave C (Jabari has PF/F/UTIL).
-       Vassell @ PF while SG open → leave PF (stars can't fill SG).
-       Wipe primary/flex tier so UTIL / uncontested SG wins. */
-    if (myOtherFits.length || !theirOtherFits.length){
-      const tier = slotTierRank(lab);
-      penalty += tier * 1e6
-        + 1.2e5
-        + Math.min(1.5e5, (theirThreat - myThreat) * 2e3);
-    }
+    /* Only nudge when we can take a slot they literally cannot. */
+    const exclusiveAlt = myOtherFits.some(s => !fitsLockSlot(o.p, s.label));
+    if (!exclusiveAlt) return;
+    const tier = slotTierRank(lab);
+    penalty += tier * 1e6
+      + 1.2e5
+      + Math.min(1.5e5, (theirThreat - myThreat) * 2e3);
   });
   return penalty;
 }
 
-/* Better teammate we'd crowd out of this slot (for Rec reason text). */
+/* Better teammate we'd crowd out — only if we have an exclusive alt. */
 function lockSlotStealVictim(r, slot, pack, openSlots){
   if (!r || !slot || !pack) return null;
   const lab = String(slot.label || '').toUpperCase();
@@ -2931,8 +2927,7 @@ function lockSlotStealVictim(r, slot, pack, openSlots){
     if (!fitsLockSlot(o.p, lab)) return;
     const theirThreat = rivalThreatMark(o);
     if (!(theirThreat > bestThreat + 1e-9)) return;
-    const theirOtherFits = openNonUtilFitsFor(o, openSlots, slot.index);
-    if (!(myOtherFits.length || !theirOtherFits.length)) return;
+    if (!myOtherFits.some(s => !fitsLockSlot(o.p, s.label))) return;
     best = o;
     bestThreat = theirThreat;
   });
@@ -2941,7 +2936,7 @@ function lockSlotStealVictim(r, slot, pack, openSlots){
 
 /* Path score for parking THIS night in a slot: prefer scarce primary slots
    where no rival can lock a higher total. UTIL last even if still open.
-   Also avoid stealing C/PF from better teammates when SG/alt is open. */
+   Exclusive-alt only: Vassell leaves PF for SG; Jabari still banks C. */
 function lockSlotPathScore(r, slot, pack, openSlots){
   const lab = String(slot && slot.label || '').toUpperCase();
   const scored = latestLockableFp(r);
@@ -2955,7 +2950,7 @@ function lockSlotPathScore(r, slot, pack, openSlots){
   const scarcity = 1 / (1 + rivals.length);
   const keep = r && r.slot != null && Number(r.slot) === Number(slot.index) ? 1 : 0;
   const steal = lockSlotStealPenalty(r, slot, pack, open);
-  /* Tier dominates; then don't steal from stars; then unique edge; scarcity. */
+  /* Tier dominates; exclusive-alt steal; then unique edge; scarcity. */
   return tier * 1e6 - steal + uniqueEdge * 1e3 + scarcity * 100 + keep;
 }
 
