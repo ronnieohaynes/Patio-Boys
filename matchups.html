@@ -1923,33 +1923,40 @@ function injuryInfoForPlayer(p){
   return null;
 }
 
-/* P(plays this tip) from ESPN returnDate + Sleeper status.
-   OUT before return → 0; on/after return → 1. No return date → 0 for OUT
-   (don’t assume he’ll hit later slate games). DTD/Q soft haircut. */
+/* P(plays this tip) — beat-% only counts tips where the player is active.
+   ESPN returnDate covers real injuries AND rest (both sit on the injury
+   report). Tip before return → 0. On/after → active again. Sleeper-only OUT
+   with no return → 0 (don’t invent future games). DTD after return → soft. */
 function injuryPlayProbForPlayerDate(p, dateYmd){
   if (!p) return 1;
-  const status = String(p.injury_status || '').toUpperCase();
   const info = injuryInfoForPlayer(p);
   const tip = dateYmd ? String(dateYmd).slice(0, 8) : null;
   const ret = info && info.returnYmd ? String(info.returnYmd).slice(0, 8) : null;
-  const isOut = status === 'OUT' || status === 'O' || status === 'IR';
-  const isDoubt = status === 'DOUBTFUL';
-  const isQ = status === 'DTD' || status === 'Q' || status === 'QUESTIONABLE' || isDoubt;
-  if (!isOut && !isQ) return 1;
-  if (isOut){
-    if (ret && tip) return tip >= ret ? 1 : 0;
-    /* Long-term keywords → out for week; else unknown OUT = 0 remaining. */
-    const blob = [
-      (info && info.body) || p.injury_body_part || '',
-      p.injury_notes || '',
-      (info && info.short) || ''
-    ].join(' ').toLowerCase();
-    if (/acl|achilles|fracture|broken|surgery|season|indefinite/.test(blob)) return 0;
+  const sleeper = String(p.injury_status || '').toUpperCase();
+  const espnSt = String((info && info.status) || '').toUpperCase();
+  const espnOut = espnSt === 'OUT' || espnSt.indexOf('OUT') >= 0;
+  const espnDoubt = espnSt.indexOf('DOUBTFUL') >= 0;
+  const espnQ = espnDoubt
+    || espnSt.indexOf('DAY') >= 0
+    || espnSt.indexOf('QUESTIONABLE') >= 0;
+  const sleeperOut = sleeper === 'OUT' || sleeper === 'O' || sleeper === 'IR';
+  const sleeperDoubt = sleeper === 'DOUBTFUL';
+  const sleeperQ = sleeperDoubt
+    || sleeper === 'DTD'
+    || sleeper === 'Q'
+    || sleeper === 'QUESTIONABLE';
+
+  /* Not active this tip — injury or rest — until ESPN returnDate. */
+  if (info && ret && tip && tip < ret) return 0;
+
+  if (sleeperOut || espnOut){
+    if (ret && tip && tip >= ret) return 1;
     return 0;
   }
-  /* DTD / Q / Doubtful */
-  if (ret && tip && tip < ret) return isDoubt ? 0.15 : 0.3;
-  return isDoubt ? 0.25 : 0.55;
+  if (sleeperQ || espnQ){
+    return (sleeperDoubt || espnDoubt) ? 0.25 : 0.55;
+  }
+  return 1;
 }
 
 function injuryReturnPhrase(p){
