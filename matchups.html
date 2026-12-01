@@ -2871,21 +2871,92 @@ function bestLeftLockPhrase(r, pack, slot, scored){
     + ' · beats ' + formatFp(rival) + ' lock path remaining';
 }
 
+/* Open primary/flex slots this row can still fill (excludes UTIL). */
+function openNonUtilFitsFor(r, openSlots, exceptIndex){
+  return (openSlots || []).filter(s => {
+    if (!s || !r || !r.p) return false;
+    if (exceptIndex != null && Number(s.index) === Number(exceptIndex)) return false;
+    if (isUtilSlotLabel(s.label)) return false;
+    return fitsLockSlot(r.p, s.label);
+  });
+}
+
+/* Cost of parking HERE when a better unlocked teammate needs the slot more.
+   Leftovers-only rivals miss Giannis @ C (he still has PF/F) and JT @ PF
+   (he still has F) — so Vassell looks "best PF" and Jabari "best C" while
+   SG sits empty. Penalize steals when we have an alt they cannot use, or
+   they have no other primary/flex left. */
+function lockSlotStealPenalty(r, slot, pack, openSlots){
+  if (!r || !slot || !pack) return 0;
+  const lab = String(slot.label || '').toUpperCase();
+  if (isUtilSlotLabel(lab)) return 0;
+  const myThreat = rivalThreatMark(r);
+  const myOtherFits = openNonUtilFitsFor(r, openSlots, slot.index);
+  let penalty = 0;
+  (pack.rows || []).forEach(o => {
+    if (!o || String(o.pid) === String(r.pid)) return;
+    if (o.locked || isImmovable(o)) return;
+    if (isIrRow(o) || isTaxiRow(o)) return;
+    if (!fitsLockSlot(o.p, lab)) return;
+    const theirThreat = rivalThreatMark(o);
+    if (!(theirThreat > myThreat + 1e-9)) return;
+    const theirOtherFits = openNonUtilFitsFor(o, openSlots, slot.index);
+    /* Jabari @ C with SF/PF/F open while Giannis is unlocked → leave C.
+       Vassell @ PF with SG open while JT/Giannis need forwards → leave PF.
+       Wipe the primary/flex tier bonus so UTIL (or an uncontested SG) wins
+       instead of a soft nudge that still leaves Lock · C for Jabari. */
+    if (myOtherFits.length || !theirOtherFits.length){
+      const tier = slotTierRank(lab);
+      penalty += tier * 1e6
+        + 1.2e5
+        + Math.min(1.5e5, (theirThreat - myThreat) * 2e3);
+    }
+  });
+  return penalty;
+}
+
+/* Better teammate we'd crowd out of this slot (for Rec reason text). */
+function lockSlotStealVictim(r, slot, pack, openSlots){
+  if (!r || !slot || !pack) return null;
+  const lab = String(slot.label || '').toUpperCase();
+  if (isUtilSlotLabel(lab)) return null;
+  const myThreat = rivalThreatMark(r);
+  const myOtherFits = openNonUtilFitsFor(r, openSlots, slot.index);
+  let best = null;
+  let bestThreat = myThreat;
+  (pack.rows || []).forEach(o => {
+    if (!o || String(o.pid) === String(r.pid)) return;
+    if (o.locked || isImmovable(o)) return;
+    if (isIrRow(o) || isTaxiRow(o)) return;
+    if (!fitsLockSlot(o.p, lab)) return;
+    const theirThreat = rivalThreatMark(o);
+    if (!(theirThreat > bestThreat + 1e-9)) return;
+    const theirOtherFits = openNonUtilFitsFor(o, openSlots, slot.index);
+    if (!(myOtherFits.length || !theirOtherFits.length)) return;
+    best = o;
+    bestThreat = theirThreat;
+  });
+  return best;
+}
+
 /* Path score for parking THIS night in a slot: prefer scarce primary slots
-   where no rival can lock a higher total. UTIL last even if still open. */
-function lockSlotPathScore(r, slot, pack){
+   where no rival can lock a higher total. UTIL last even if still open.
+   Also avoid stealing C/PF from better teammates when SG/alt is open. */
+function lockSlotPathScore(r, slot, pack, openSlots){
   const lab = String(slot && slot.label || '').toUpperCase();
   const scored = latestLockableFp(r);
   const my = scored != null && Number.isFinite(Number(scored)) ? Number(scored) : 0;
   const tier = slotTierRank(lab);
-  const rivalOpts = {subjectRow: r};
+  const open = openSlots || openLockSlots(pack);
+  const rivalOpts = {subjectRow: r, openSlots: open};
   const rival = bestRivalLockFp(pack, lab, r && r.pid, rivalOpts);
   const uniqueEdge = rival == null ? (500 + my) : (my - rival);
   const rivals = unlockedSlotRivals(pack, lab, r && r.pid, rivalOpts);
   const scarcity = 1 / (1 + rivals.length);
   const keep = r && r.slot != null && Number(r.slot) === Number(slot.index) ? 1 : 0;
-  /* Tier dominates; then unique edge (best remaining filler); then scarcity. */
-  return tier * 1e6 + uniqueEdge * 1e3 + scarcity * 100 + keep;
+  const steal = lockSlotStealPenalty(r, slot, pack, open);
+  /* Tier dominates; then don't steal from stars; then unique edge; scarcity. */
+  return tier * 1e6 - steal + uniqueEdge * 1e3 + scarcity * 100 + keep;
 }
 
 /* Short Rec reason: why this slot over another open fit (scarce C, etc.). */
@@ -2893,11 +2964,21 @@ function lockSlotPathWhy(r, slot, pack, openSlots){
   if (!r || !slot || !pack) return '';
   const lab = String(slot.label || '').toUpperCase();
   if (isUtilSlotLabel(lab)) return '';
+  const open = openSlots || [];
   const my = latestLockableFp(r);
-  const rival = bestRivalLockFp(pack, lab, r.pid, {subjectRow: r, openSlots: openSlots});
-  const otherFits = (openSlots || []).filter(s =>
-    s && Number(s.index) !== Number(slot.index) && fitsLockSlot(r.p, s.label)
-    && !isUtilSlotLabel(s.label));
+  const rival = bestRivalLockFp(pack, lab, r.pid, {subjectRow: r, openSlots: open});
+  const otherFits = openNonUtilFitsFor(r, open, slot.index);
+  /* If we parked at SG/SF instead of a star's C/PF, say so. */
+  for (let i = 0; i < (open || []).length; i++){
+    const alt = open[i];
+    if (!alt || Number(alt.index) === Number(slot.index)) continue;
+    if (isUtilSlotLabel(alt.label) || !fitsLockSlot(r.p, alt.label)) continue;
+    const victim = lockSlotStealVictim(r, alt, pack, open);
+    if (victim){
+      return ' · use ' + lab + ' · leave ' + String(alt.label).toUpperCase()
+        + ' for ' + shortPlayerName(victim.p);
+    }
+  }
   if (rival == null){
     if (isPrimaryPosSlotLabel(lab) && otherFits.length){
       return ' · best remaining ' + lab;
@@ -2920,7 +3001,7 @@ function preferSlotForPlayer(p, openSlots, pack, row){
     return eligible[0];
   }
   eligible.sort((a, b) =>
-    lockSlotPathScore(row, b, pack) - lockSlotPathScore(row, a, pack)
+    lockSlotPathScore(row, b, pack, openSlots) - lockSlotPathScore(row, a, pack, openSlots)
     || String(a.label).localeCompare(String(b.label))
     || a.index - b.index);
   return eligible[0];
