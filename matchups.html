@@ -3737,11 +3737,17 @@ function switchExcludeSet(opts){
 
 /* League lock rule: you may only lock a played night if that player never
    went start → bench after that game. Benching forfeits that night’s lock;
-   restart them later to lock a different game. Never treat sitting as free. */
+   restart them later to lock a different game. Never treat sitting as free.
+   Under-floor 0s (Harden OUT) are not a real lock to protect. */
 function playedNightLockAtRisk(r){
   if (!r || r.locked || isImmovable(r)) return false;
   const scored = latestLockableFp(r);
-  return scored != null && Number.isFinite(Number(scored));
+  if (scored == null || !Number.isFinite(Number(scored))) return false;
+  const floor = absoluteMinLockFp(leagueDow());
+  if (floor != null && Number(scored) + 1e-9 < floor && !nearAbsoluteFloor(scored, leagueDow())){
+    return false;
+  }
+  return true;
 }
 
 function forfeitLockPhrase(r){
@@ -4812,6 +4818,29 @@ function buildRecRaw(r, pack, opts){
           + forfeitLockPhrase(r),
         cls: 'rec-switch'
       }, tipAltFloor, r);
+    }
+    /* OUT/IR under floor: tip-order deliberately skips these (outFill owns them).
+       Don’t Wait until Thu while Wed tips sit on BN — Switch the Sit fill now.
+       Harden 0 OUT @ UTIL → George/Jenkins Wed, not Wait · next Thu. */
+    if (isRuledOutStart(r, pack)){
+      const outAltFloor = outFillSwitchTarget(r, pack, switchOpts)
+        || betterSwitchTarget(r, pack, switchOpts);
+      if (outAltFloor && outAltFloor.row){
+        const inName = shortPlayerName(outAltFloor.row.p);
+        const inTip = nextGamePhrase(outAltFloor.row.scout, nowMs);
+        const tag = injury === 'IR' ? 'IR' : 'OUT';
+        return attachSwitchMeta({
+          action: 'switch',
+          label: switchOutLabel(outAltFloor),
+          reason: bankMeetPhrase(scored, bank, bankStyle, r.dist, dowNow, weekMode, weekNeed)
+            + ' · ' + tag + ' — use ' + inName
+            + (outAltFloor.into ? (' @ ' + outAltFloor.into) : '')
+            + (inTip ? (' · tips ' + inTip) : '')
+            + ' · fill Sit slot first'
+            + forfeitLockPhrase(r),
+          cls: 'rec-switch'
+        }, outAltFloor, r);
+      }
     }
     if (gamesLeft > 0){
       return {
