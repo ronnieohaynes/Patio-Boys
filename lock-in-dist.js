@@ -919,9 +919,10 @@
     return Math.round(adj * bankStyleSigmaScale(style) * 1000) / 1000;
   }
 
-  /* Absolute minimum lock FP by day of week (hard floor — never Lock below).
+  /* Baseline minimum lock FP by day of week (Bank mark floor).
      Mon 35, then −1 each day → Sat 30, Sun 29. Personal Bank may sit higher.
-     Unknown/missing dow → Mon 35 (strictest) so we never silently skip the floor. */
+     Rec may soft-Lock a few FP under this when beat-% / UTIL overflow OK.
+     Unknown/missing dow → Mon 35 (strictest) so Bank never silently skips. */
   function absoluteMinLockFp(dow){
     let d = Number(dow);
     if (!Number.isFinite(d)) d = 1; /* Mon */
