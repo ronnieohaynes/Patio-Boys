@@ -2830,27 +2830,50 @@ function foldBeatNobody(nobody, o, mark){
   return nobody * (1 - pBeat);
 }
 
-/* P(this night is topped before we need it): rivals at the slot AND the
-   player's own remaining games (self-upside of waiting). UTIL uses
-   leftover-only rivals + 1st→2nd→3rd cascade. Per threat:
-   already-scored higher night → 1; else 1-(1-p)^gamesLeft from smash. */
-function slotScoreBeatProb(pack, slotLabel, excludePid, scored, opts){
+/* Beat-% split: rivals (slot opportunity cost) vs own remaining tips
+   (self-upside of waiting). Lock gates use RIVAL only — star own-upside
+   was dominating combined % (JT/Giannis ~70% "incl. own") and muddying
+   the decision. Own is shown separately; Bank/gamesLeft already weigh wait. */
+function slotScoreBeatParts(pack, slotLabel, excludePid, scored, opts){
   const s = Number(scored);
   if (!Number.isFinite(s)) return null;
   const beatOpts = Object.assign({}, opts || {}, {
     subjectRow: (opts && opts.subjectRow) || packRowByPid(pack, excludePid)
   });
-  const {rivals} = cascadedSlotRivals(pack, slotLabel, excludePid, beatOpts);
+  const casc = cascadedSlotRivals(pack, slotLabel, excludePid, beatOpts);
+  const rivals = casc.rivals || [];
   const subject = beatOpts.subjectRow;
-  let nobody = 1;
+  let nobodyR = 1;
   for (let i = 0; i < rivals.length; i++){
-    nobody = foldBeatNobody(nobody, rivals[i], s);
-    if (nobody <= 1e-12) return 1;
+    nobodyR = foldBeatNobody(nobodyR, rivals[i], s);
+    if (nobodyR <= 1e-12){ nobodyR = 0; break; }
   }
-  /* Own remaining slate can still beat tonight’s bankable mark —
-     injury playProb zeros OUT tips before ESPN return. */
-  if (subject) nobody = foldBeatNobody(nobody, subject, s);
-  return Math.max(0, Math.min(1, 1 - nobody));
+  let nobodyO = 1;
+  if (subject){
+    nobodyO = foldBeatNobody(nobodyO, subject, s);
+    if (nobodyO <= 1e-12) nobodyO = 0;
+  }
+  const rival = Math.max(0, Math.min(1, 1 - nobodyR));
+  const own = Math.max(0, Math.min(1, 1 - nobodyO));
+  const combined = Math.max(0, Math.min(1, 1 - (nobodyR * nobodyO)));
+  return {
+    rival: rival,
+    own: own,
+    combined: combined,
+    label: casc.label || String(slotLabel || '').toUpperCase(),
+    nRivals: rivals.length,
+    ownLeft: subject ? rivalGamesLeftCount(subject) : 0
+  };
+}
+
+function slotScoreBeatProb(pack, slotLabel, excludePid, scored, opts){
+  const parts = slotScoreBeatParts(pack, slotLabel, excludePid, scored, opts);
+  return parts ? parts.rival : null;
+}
+
+function slotScoreBeatOwnProb(pack, slotLabel, excludePid, scored, opts){
+  const parts = slotScoreBeatParts(pack, slotLabel, excludePid, scored, opts);
+  return parts ? parts.own : null;
 }
 
 function beatProbPhrase(r, pack, slot, scored, opts){
@@ -2862,18 +2885,22 @@ function beatProbPhrase(r, pack, slot, scored, opts){
     openSlots: (opts && opts.openSlots)
       || openLockSlots(pack, opts && opts.excludeSlotIndexes)
   });
-  const p = slotScoreBeatProb(pack, lab, r.pid, scored, beatOpts);
-  if (p == null || !Number.isFinite(p)) return '';
-  const pct = Math.round(p * 100);
-  const casc = cascadedSlotRivals(pack, lab, r.pid, beatOpts);
-  const tag = casc.label || lab;
-  const nRiv = casc.rivals.length;
-  const ownLeft = rivalGamesLeftCount(r);
-  if (!nRiv && !(ownLeft > 0)){
-    return ' · 0% chance beaten @ ' + tag + ' (no leftovers)';
+  const parts = slotScoreBeatParts(pack, lab, r.pid, scored, beatOpts);
+  if (!parts) return '';
+  const tag = parts.label || lab;
+  const rivPct = Math.round(parts.rival * 100);
+  const ownPct = Math.round(parts.own * 100);
+  if (!parts.nRivals && !(parts.ownLeft > 0)){
+    return ' · 0% rivals @ ' + tag + ' (no leftovers)';
   }
-  const ownBit = ownLeft > 0 ? ' · incl. own' : '';
-  return ' · ' + pct + '% chance beaten @ ' + tag + ownBit;
+  if (!parts.nRivals){
+    return ' · 0% rivals @ ' + tag
+      + (parts.ownLeft > 0 ? (' · ' + ownPct + '% own') : '');
+  }
+  if (!(parts.ownLeft > 0)){
+    return ' · ' + rivPct + '% rivals @ ' + tag;
+  }
+  return ' · ' + rivPct + '% rivals / ' + ownPct + '% own @ ' + tag;
 }
 
 /* Reference FP for beat-%: lockable night, else Bank ≥, else Avg. */
@@ -2910,7 +2937,7 @@ function beatProbSlotForRec(r, pack, opts, rec){
   return lockSlotForPlayer(r, open, pack);
 }
 
-/* Append % chance beaten to every Rec (dedupe if already present). */
+/* Append rival/own beat-% to every Rec (dedupe if already present). */
 function attachBeatProbToRec(rec, r, pack, opts){
   if (!rec || typeof rec !== 'object') return rec;
   const slot = beatProbSlotForRec(r, pack, opts, rec);
@@ -2928,18 +2955,29 @@ function attachBeatProbToRec(rec, r, pack, opts){
     const stripped = why.replace(
       /\s*·\s*\d+% chance beaten @ [A-Z0-9]+(?:\s+\d+(?:st|nd|rd))?(?:\s*\([^)]*\))?(?:\s*·\s*incl\. own)?/g,
       ''
+    ).replace(
+      /\s*·\s*\d+% rivals(?:\s*\/\s*\d+% own)? @ [A-Z0-9]+(?:\s+\d+(?:st|nd|rd))?(?:\s*\([^)]*\))?/g,
+      ''
+    ).replace(
+      /\s*·\s*0% rivals @ [A-Z0-9]+(?:\s+\d+(?:st|nd|rd))?(?:\s*\([^)]*\))?(?:\s*·\s*\d+% own)?/g,
+      ''
     );
     rec.reason = stripped + phrase;
   }
-  const p = slotScoreBeatProb(
+  const parts = slotScoreBeatParts(
     pack, String(slot.label || '').toUpperCase(), r.pid, ref, beatOpts
   );
-  if (p != null && Number.isFinite(p)) rec.beatProb = p;
+  if (parts){
+    rec.beatProb = parts.rival;
+    rec.beatProbOwn = parts.own;
+    rec.beatProbCombined = parts.combined;
+  }
   return rec;
 }
 
-/* Max P(rivals beat this night) allowed before Rec refuses to Lock.
-   Soft (near-miss / best-left) is stricter than a full Bank clear. */
+/* Max P(RIVALS beat this night) before Rec refuses to Lock.
+   Own upside is display-only here — Bank / gamesLeft / fill pressure weigh wait.
+   Soft (near-miss / best-left / under-floor) is stricter than a full Bank clear. */
 const BEAT_PROB_LOCK_BANK = 0.50;
 const BEAT_PROB_LOCK_SOFT = 0.35;
 
@@ -6479,15 +6517,16 @@ function render(){
     + 'Header FP is the sum of locked nights only (weekly goal ' + LOCK_FP_GOAL + '). '
     + 'Season lock avg by player first position (Guards / Forwards / Center) is display-only — Rec does not chase those numbers. '
     + 'Rec also Locks a good-not-great role-player night when it’s the best remaining fill for that slot — stars/starters with games left never best-left (they wait on Bank). '
-    + 'Every Rec shows P(this night gets topped) at the Rec’s actual lock slot (lineup / Switch-into / Lock · slot — not redirected to preferred C): leftover rivals (no other open lock path) plus the player’s own remaining games (incl. own). '
+    + 'Every Rec shows beat-% split at the Rec’s actual lock slot: rivals (leftovers with no other open lock path) vs own remaining tips. '
+    + 'Lock gates use RIVAL % only — own upside is shown but does not veto (Bank / games left already weigh waiting on yourself). '
     + 'Leftover rivals: players who fit this slot and have no other open lock path (locking PG @ 35 still leaves G/UTIL for other guards). '
     + 'UTIL is three separate lock-ins banked in order (strongest night = UTIL 1st). '
     + 'UTIL 1st leftovers cannot fill any open non-UTIL slot; '
     + 'UTIL 2nd/3rd reserve the stronger leftovers for earlier UTIL locks first. '
     + 'Beat-% uses scored night, else Bank ≥, else Avg. '
-    + 'UTIL locks are always gated by that cascade beat-%. Primary/flex Lock is gated only when no UTIL overflow remains: soft ≤'
-    + Math.round(BEAT_PROB_LOCK_SOFT * 100) + '%, full Bank ≤'
-    + Math.round(BEAT_PROB_LOCK_BANK * 100) + '% — otherwise Wait. With UTIL still open on a non-UTIL Lock, bank anyway. '
+    + 'UTIL locks are always gated by rival cascade %. Primary/flex Lock is gated only when no UTIL overflow remains: soft ≤'
+    + Math.round(BEAT_PROB_LOCK_SOFT * 100) + '% rivals, full Bank ≤'
+    + Math.round(BEAT_PROB_LOCK_BANK * 100) + '% rivals — otherwise Wait. With UTIL still open on a non-UTIL Lock, bank anyway. '
     + 'Live clock at the top drives tip-relative Recs (in Xm / later today / tipped). '
     + 'While a starter’s game is live, Rec projects FP pace to Bank (wall-clock tip→~2.25h) and holds Switch while on pace; behind-pace can free the slot. '
     + 'Never Switch a bench player in after their tip has started — tip-order / higher-Avg Ins require an upcoming tip. '
