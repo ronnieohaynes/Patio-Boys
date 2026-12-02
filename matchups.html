@@ -90,13 +90,28 @@
     letter-spacing:.04em;text-transform:uppercase;margin:0;
   }
 
-  .advice{
-    border:1px solid var(--hairline);border-radius:8px;padding:14px 16px;background:var(--surface);
+  /* Collapsed by default — Rec rows already carry the action; this is optional. */
+  .advice-panel{
+    border:1px solid var(--hairline);border-radius:8px;background:var(--surface);
     margin-bottom:16px;
   }
-  .advice h2{
-    font-family:'Anton',sans-serif;text-transform:uppercase;font-size:18px;margin:0 0 8px;letter-spacing:.03em;
+  .advice-panel[hidden]{display:none}
+  .advice-panel > summary{
+    list-style:none;cursor:pointer;padding:10px 14px;
+    font-family:'IBM Plex Mono',monospace;font-size:11px;font-weight:600;
+    letter-spacing:.06em;text-transform:uppercase;color:var(--ink-dim);
+    user-select:none;
   }
+  .advice-panel > summary::-webkit-details-marker{display:none}
+  .advice-panel > summary::before{
+    content:'▸ ';color:var(--gold);
+  }
+  .advice-panel[open] > summary::before{content:'▾ '}
+  .advice-panel[open] > summary{border-bottom:1px solid var(--hairline);color:var(--ink)}
+  .advice{
+    padding:12px 16px 14px;
+  }
+  .advice h2{display:none}
   .advice ul{margin:0;padding-left:18px}
   .advice li{margin:0 0 8px;font-size:14px;color:#C9CDD8}
   .advice li strong{color:var(--ink)}
@@ -469,7 +484,10 @@
       <h1 id="detailTitle">Matchup</h1>
       <p id="detailSub"></p>
     </div>
-    <div class="advice" id="advice"></div>
+    <details class="advice-panel" id="advicePanel">
+      <summary>Advice (optional)</summary>
+      <div class="advice" id="advice"></div>
+    </details>
     <div class="sides" id="sides"></div>
     <p class="foot" id="footNote"></p>
   </div>
@@ -5535,7 +5553,13 @@ async function toggleSwitchAlerts(){
 
 function renderAdvice(pair, leftPack, rightPack){
   const el = document.getElementById('advice');
-  if (!pair){ el.innerHTML = ''; return; }
+  const panel = document.getElementById('advicePanel');
+  if (!pair){
+    if (el) el.innerHTML = '';
+    if (panel) panel.hidden = true;
+    return;
+  }
+  if (panel) panel.hidden = false;
   const focus = state.focusTeam;
   const focusSide = pair.sides.find(s => s.franchise.team === focus) || pair.sides[0];
   const oppSide = pair.sides.find(s => s !== focusSide) || pair.sides[1];
@@ -6522,7 +6546,10 @@ function render(){
   if (!pair){
     document.getElementById('detailTitle').textContent = 'No matchups';
     document.getElementById('sides').innerHTML = '';
-    document.getElementById('advice').innerHTML = '';
+    const adviceEl = document.getElementById('advice');
+    if (adviceEl) adviceEl.innerHTML = '';
+    const advicePanel = document.getElementById('advicePanel');
+    if (advicePanel) advicePanel.hidden = true;
     renderWeekPlan(null, null);
     return;
   }
