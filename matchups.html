@@ -3509,7 +3509,8 @@ function nextTipMs(scout){
    Behind lock pace (target 6 before Friday) or Fri–Sun: allow near-miss /
    best-left with games left so solid nights bank before weekend scraps.
    Season/sample-best still banks. Fringe/stream stay exact.
-   Absolute DOW floor (Mon 35 … Sun 29) still wins — never Lock below it.
+   DOW floor (Mon 35 … Sun 29) is a Bank baseline — Rec may soft-Lock up to
+   FLOOR_SOFT_FP under when beat-% / UTIL overflow say the night still wins.
    Roster-plan need/lock is display-only — Rec does NOT raise Bank ≥ to that flat
    bar (was forcing everyone to ~40 while chasing). */
 const BANK_CLOSE_STAR_FP = 1;
@@ -3617,9 +3618,11 @@ function clearsAbsoluteMinLock(scored, dow){
   return s + 1e-9 >= min;
 }
 
-/* Last-night near-floor: within 1 FP of DOW min (e.g. 28 vs Sun 29).
-   Soft exception when beat-% says rivals are unlikely to top it. */
+/* DOW floor is a baseline, not a hard veto.
+   CLOSE = last-night ±1 (legacy). SOFT = up to 4 under when beat-% / light
+   week / fill pressure say the night still banks (Podz 31 vs Wed 33). */
 const FLOOR_CLOSE_FP = 1;
+const FLOOR_SOFT_FP = 4;
 
 function nearAbsoluteFloor(scored, dow){
   const s = scored != null ? Number(scored) : NaN;
@@ -3630,6 +3633,15 @@ function nearAbsoluteFloor(scored, dow){
   return s + 1e-9 < min && s + 1e-9 >= min - FLOOR_CLOSE_FP;
 }
 
+function softUnderAbsoluteFloor(scored, dow){
+  const s = scored != null ? Number(scored) : NaN;
+  if (!Number.isFinite(s)) return false;
+  const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
+  const min = absoluteMinLockFp(day);
+  if (min == null) return false;
+  return s + 1e-9 < min && s + 1e-9 >= min - FLOOR_SOFT_FP;
+}
+
 function nearFloorPhrase(scored, dow){
   const s = Number(scored);
   const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
@@ -3637,15 +3649,38 @@ function nearFloorPhrase(scored, dow){
   if (!Number.isFinite(s) || min == null) return formatFp(s) + ' near floor';
   const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const d = ((Math.floor(day) % 7) + 7) % 7;
+  const gap = min - s;
+  if (gap > FLOOR_CLOSE_FP + 1e-9){
+    return formatFp(s) + ' under ' + names[d] + ' floor ' + min
+      + ' (−' + formatFp(Math.round(gap * 10) / 10) + ')';
+  }
   return formatFp(s) + ' ≈ ' + names[d] + ' floor ' + min
     + ' (within ' + FLOOR_CLOSE_FP + ')';
+}
+
+/* Under-floor night still worth banking: within soft band AND beat-% soft-OK
+   (or UTIL still open so overflow can absorb rivals). Light week / injuries
+   show up in beat-% via fewer leftover games — not a separate veto. */
+function softFloorLockOk(r, pack, slot, scored, openSlots){
+  if (!r || !pack || !slot || !softUnderAbsoluteFloor(scored)) return false;
+  const open = openSlots || openLockSlots(pack);
+  const beatOpts = {subjectRow: r, openSlots: open};
+  const beatP = slotScoreBeatProb(pack, slot.label, r.pid, scored, beatOpts);
+  return !beatProbGatesLock(open, slot.label) || lockBeatProbOk(beatP, true);
+}
+
+function softFloorLockBeatProb(r, pack, slot, scored, openSlots){
+  if (!r || !pack || !slot) return null;
+  const open = openSlots || openLockSlots(pack);
+  return slotScoreBeatProb(pack, slot.label, r.pid, scored, {subjectRow: r, openSlots: open});
 }
 
 function meetsBank(scored, bank, style, dist, dow, mode, gamesLeft, pack){
   const s = scored != null ? Number(scored) : NaN;
   if (!Number.isFinite(s)) return false;
   const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
-  /* Hard DOW floor — near-miss / season-high cannot undercut Mon…Sun min. */
+  /* Bank ≥ still uses DOW floor as baseline. Soft under-floor Locks go
+     through softFloorLockOk in Rec, not meetsBank. */
   if (!clearsAbsoluteMinLock(s, day)) return false;
   const eff = bank != null && Number.isFinite(Number(bank)) ? Number(bank) : NaN;
   const close = bankCloseFp(style, mode);
@@ -3738,13 +3773,13 @@ function switchExcludeSet(opts){
 /* League lock rule: you may only lock a played night if that player never
    went start → bench after that game. Benching forfeits that night’s lock;
    restart them later to lock a different game. Never treat sitting as free.
-   Under-floor 0s (Harden OUT) are not a real lock to protect. */
+   Deep under-floor trash (beyond soft band) is not a real lock to protect. */
 function playedNightLockAtRisk(r){
   if (!r || r.locked || isImmovable(r)) return false;
   const scored = latestLockableFp(r);
   if (scored == null || !Number.isFinite(Number(scored))) return false;
   const floor = absoluteMinLockFp(leagueDow());
-  if (floor != null && Number(scored) + 1e-9 < floor && !nearAbsoluteFloor(scored, leagueDow())){
+  if (floor != null && Number(scored) + 1e-9 < floor && !softUnderAbsoluteFloor(scored, leagueDow())){
     return false;
   }
   return true;
@@ -4793,10 +4828,10 @@ function buildRecRaw(r, pack, opts){
      nights (LaMelo 35 Bankable + ankle OUT). Run floor/Bank Lock first; fill
      the Sit slot only if this night isn’t locking. */
 
-  /* Absolute DOW floor — usually never Lock below Mon…Sun min.
-     Exception: last night within 1 of the floor when beat-% says rivals
-     are unlikely to top it (or UTIL overflow remains) — e.g. Jabari 28
-     vs Sun 29 with ~28% chance beaten @ C. */
+  /* DOW floor is a baseline — soft band (≤4 under) can still Lock when
+     beat-% / UTIL overflow say rivals are unlikely to top it (Podz 31 vs
+     Wed 33 on a short Cup week with Lamelo/Harden OUT). Deeper trash still
+     Waits / Switches. */
   const dowNow = leagueDow(nowMs);
   const absMinNow = absoluteMinLockFp(dowNow);
   if (scored != null && absMinNow != null && Number(scored) + 1e-9 < absMinNow){
@@ -4842,6 +4877,37 @@ function buildRecRaw(r, pack, opts){
         }, outAltFloor, r);
       }
     }
+    /* Soft under-floor Lock — before Wait, even with games left. */
+    if (slot && softFloorLockOk(r, pack, slot, scored, open)){
+      const floorBeatP = softFloorLockBeatProb(r, pack, slot, scored, open);
+      const curLab = r.slotLabel ? String(r.slotLabel).toUpperCase() : null;
+      const moved = curLab && slot.label !== curLab;
+      const moveBit = moved
+        ? (' · use ' + slot.label + (isUtilSlotLabel(curLab) ? ' not UTIL' : ''))
+        : '';
+      const utilOpenBit = !beatProbGatesLock(open, slot.label) && floorBeatP != null
+        && !lockBeatProbOk(floorBeatP, true)
+        ? ' · UTIL open · bank anyway'
+        : ' · under floor · bank anyway';
+      const weekN = r.scout && r.scout.gamesThisWeek != null
+        ? Number(r.scout.gamesThisWeek) : NaN;
+      const lightBit = Number.isFinite(weekN) && weekN <= 2
+        ? (' · light week ' + weekN + 'g')
+        : '';
+      return attachLockSlotMeta({
+        action: 'lock',
+        label: 'Lock · ' + slot.label,
+        reason: nearFloorPhrase(scored, dowNow)
+          + moveBit
+          + utilOpenBit
+          + lightBit
+          + beatProbPhrase(r, pack, slot, scored, {subjectRow: r, openSlots: open})
+          + stayStartLockPhrase(r)
+          + (dayHint ? (' · ' + dayHint) : ' · bank now'),
+        cls: 'rec-lock',
+        beatProb: floorBeatP
+      }, slot);
+    }
     if (gamesLeft > 0){
       return {
         action: 'wait',
@@ -4851,35 +4917,6 @@ function buildRecRaw(r, pack, opts){
           + stayStartLockPhrase(r),
         cls: 'rec-wait'
       };
-    }
-    /* Last night near the floor — Lock when beat-% is soft-OK / UTIL open. */
-    if (nearAbsoluteFloor(scored, dowNow) && slot){
-      const beatOptsFloor = {subjectRow: r, openSlots: open};
-      const floorBeatP = slotScoreBeatProb(
-        pack, slot.label, r.pid, scored, beatOptsFloor
-      );
-      if (!beatProbGatesLock(open, slot.label) || lockBeatProbOk(floorBeatP, true)){
-        const curLab = r.slotLabel ? String(r.slotLabel).toUpperCase() : null;
-        const moved = curLab && slot.label !== curLab;
-        const moveBit = moved
-          ? (' · use ' + slot.label + (isUtilSlotLabel(curLab) ? ' not UTIL' : ''))
-          : '';
-        const utilOpenBit = !beatProbGatesLock(open, slot.label) && floorBeatP != null
-          && !lockBeatProbOk(floorBeatP, true)
-          ? ' · UTIL open · bank anyway'
-          : ' · near floor · bank anyway';
-        return attachLockSlotMeta({
-          action: 'lock',
-          label: 'Lock · ' + slot.label,
-          reason: nearFloorPhrase(scored, dowNow)
-            + moveBit
-            + utilOpenBit
-            + stayStartLockPhrase(r)
-            + (dayHint ? (' · ' + dayHint) : ' · bank now'),
-          cls: 'rec-lock',
-          beatProb: floorBeatP
-        }, slot);
-      }
     }
     /* Under floor + 0 left — still need a lock fill for this slot. */
     const fillFloor = slotFillSwitchTarget(r, pack, switchOpts)
@@ -6437,8 +6474,8 @@ function render(){
     + ' locks before Friday: Mon 2 / Tue 3 / Wed 5 / Thu 6), or Fri–Sun fill pressure, '
     + 'or Lock a season/sample-best night. Fringe/stream need exact. '
     + 'Behind pace / Fri–Sun also lets stars best-left a floor-clear night so open slots aren’t left for weekend scraps. '
-    + 'Absolute DOW floor: Mon 35 … Sat 30 … Sun 29 — usually never Lock below; last night within '
-    + FLOOR_CLOSE_FP + ' of the floor can Lock when beat-% is soft-OK (or UTIL still open). '
+    + 'DOW floor baseline: Mon 35 … Sat 30 … Sun 29 — soft-Lock up to '
+    + FLOOR_SOFT_FP + ' under when beat-% is soft-OK (or UTIL still open); deeper nights Wait/Switch. '
     + 'Header FP is the sum of locked nights only (weekly goal ' + LOCK_FP_GOAL + '). '
     + 'Season lock avg by player first position (Guards / Forwards / Center) is display-only — Rec does not chase those numbers. '
     + 'Rec also Locks a good-not-great role-player night when it’s the best remaining fill for that slot — stars/starters with games left never best-left (they wait on Bank). '
