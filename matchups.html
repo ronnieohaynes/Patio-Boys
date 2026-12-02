@@ -2978,7 +2978,7 @@ function attachBeatProbToRec(rec, r, pack, opts){
 /* Rival vs own Lock gates — weighted differently on purpose.
    Rivals = slot opportunity cost (UTIL overflow can skip this).
    Own = “will I beat this myself later?” — still blocks Lock even when
-   UTIL is open (JT/Giannis ~70% own should Wait, not bank anyway).
+   UTIL is open or you’re behind lock pace (JT/Giannis ~70% own → Wait).
    Soft (near-miss / best-left / under-floor) is stricter than full Bank. */
 const BEAT_PROB_LOCK_BANK = 0.50;
 const BEAT_PROB_LOCK_SOFT = 0.35;
@@ -2991,12 +2991,12 @@ function lockBeatProbOk(beatProb, soft){
   return Number(beatProb) <= max + 1e-9;
 }
 
-/* Own upside gate: games left + high P(I beat this) → Wait, unless fill
-   pressure forces banking scraps. Last night always OK. */
+/* Own upside gate: games left + high P(I beat this) → Wait.
+   Fill pressure must NOT bypass this — that was why JT/Giannis still Locked
+   at ~70% own while behind Wed’s 5-lock pace. Last night always OK. */
 function lockOwnBeatProbOk(ownProb, soft, gamesLeft, pack){
   if (!(Number(gamesLeft) > 0)) return true;
   if (ownProb == null || !Number.isFinite(Number(ownProb))) return true;
-  if (isLockFillPressure(pack)) return true;
   const max = soft ? BEAT_PROB_OWN_SOFT : BEAT_PROB_OWN_BANK;
   return Number(ownProb) <= max + 1e-9;
 }
@@ -6593,7 +6593,7 @@ function render(){
     + Math.round(BEAT_PROB_LOCK_BANK * 100) + '% Bank (UTIL overflow can skip rival gate); '
     + 'own ≤' + Math.round(BEAT_PROB_OWN_SOFT * 100) + '% soft / ≤'
     + Math.round(BEAT_PROB_OWN_BANK * 100) + '% Bank even when UTIL is open — high own upside → Wait. '
-    + 'Fill pressure / last night bypasses the own gate. '
+    + 'Last night bypasses the own gate (fill pressure does not). '
     + 'Leftover rivals: players who fit this slot and have no other open lock path (locking PG @ 35 still leaves G/UTIL for other guards). '
     + 'UTIL is three separate lock-ins banked in order (strongest night = UTIL 1st). '
     + 'UTIL 1st leftovers cannot fill any open non-UTIL slot; '
