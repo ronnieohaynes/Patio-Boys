@@ -1416,8 +1416,6 @@ function renderConfirmPanel(pair){
   const rows = nights.map(n => {
     const name = playerName(n.p);
     const nightLbl = formatNightLabel(n.game);
-    const prop = n.propFp != null ? formatFp(n.propFp) : '—';
-    const weekPts = n.sleeperWeek != null ? formatFp(n.sleeperWeek) : '—';
     const bank = n.bank != null ? String(n.bank) : '—';
     const suggest = n.propFp != null ? formatFp(n.propFp)
       : (n.sleeperWeek != null ? formatFp(n.sleeperWeek) : '');
@@ -1428,10 +1426,6 @@ function renderConfirmPanel(pair){
       + ' data-opp="' + escapeHtml(String(n.game.opp || '')) + '">'
       + '<td><span class="name">' + escapeHtml(name) + '</span>'
       + '<span class="sub">' + escapeHtml(n.slotLabel || '') + ' · ' + escapeHtml(nightLbl) + '</span></td>'
-      + '<td class="num" title="Box-score FP under league scoring (edit to match Sleeper)">'
-      + escapeHtml(prop) + '</td>'
-      + '<td class="num" title="Sleeper week total (may include multiple games)">'
-      + escapeHtml(weekPts) + '</td>'
       + '<td class="num" title="Bank ≥ for this player">' + escapeHtml(bank)
       + (over ? ' · over' : '') + '</td>'
       + '<td><input class="fp-input" type="number" min="0" max="120" step="0.5" value="'
@@ -1444,7 +1438,7 @@ function renderConfirmPanel(pair){
       + '</tr>';
   }).join('');
   body.innerHTML = '<table class="confirm-table"><thead><tr>'
-    + '<th>Player · night</th><th>Prop FP</th><th>Sleeper wk</th><th>Bank ≥</th><th>Final FP</th><th>Confirm</th>'
+    + '<th>Player · night</th><th>Bank ≥</th><th>Final FP</th><th>Confirm</th>'
     + '</tr></thead><tbody>' + rows + '</tbody></table>';
   body.querySelectorAll('[data-act]').forEach(btn => {
     btn.addEventListener('click', () => {
