@@ -2535,29 +2535,38 @@ function nightStampIsFinal(scout, stamp){
   return true;
 }
 
-/* Stamp-level FINAL gate used by Confirm / Lock writers. */
+/* Stamp-level FINAL gate used by Confirm / Lock writers.
+   League rule: once the player’s next tip starts, the previous night can no
+   longer be locked — only the new game (eventually) can. */
 function isFinalBankableStamp(scout, stamp, nowMs){
   if (!stamp || stamp.pts == null || !Number.isFinite(Number(stamp.pts))) return false;
   /* Live unfinished tip’s own reading — never Bankable yet. */
   if (stampMatchesLiveTip(stamp, scout, nowMs)) return false;
-  /* Matches an ESPN-final slate row. */
-  if (nightStampIsFinal(scout, stamp)) return true;
-  /* Stamped prior night while a different tip is live — still bankable. */
+  /* Next tip already live → prior stamped night is dead (cannot lock previous). */
   if (isLiveGameInProgress(scout, nowMs)
     && ((stamp.eventId != null && String(stamp.eventId) !== '') || stamp.date)
     && !stampMatchesLiveTip(stamp, scout, nowMs)){
-    return true;
+    return false;
   }
+  /* Matches an ESPN-final slate row (and no newer tip is live). */
+  if (nightStampIsFinal(scout, stamp)) return true;
   return false;
 }
 
-/* True when this row’s open/edit night is FINAL (or a prior stamped night while
-   another tip is live). False for the in-progress tip’s own reading. */
+/* True when this row’s open/edit night is FINAL and still lockable.
+   False once a newer tip is live, or for the in-progress tip’s own reading. */
 function isFinalBankableNight(r, nowMs){
   if (!r || !isStartSlotRow(r)) return false;
   const meta = lockableNightMeta(r);
   if (!meta) return false;
   return isFinalBankableStamp(r.scout, meta, nowMs);
+}
+
+/* Upcoming tip will void the currently lockable prior night when it starts. */
+function nextTipVoidsPriorNight(r, nowMs){
+  if (!r || latestLockableFp(r) == null) return false;
+  const tip = nextTipMs(r.scout);
+  return tip != null && tipStillUpcoming(tip, nowMs != null ? nowMs : Date.now());
 }
 
 /* Lockable scored night — locked chip, then sticky manual edit, then open confirm.
@@ -3009,12 +3018,14 @@ function lockBeatProbOk(beatProb, soft){
   return Number(beatProb) <= max + 1e-9;
 }
 
-/* Own upside gate: games left + high P(I beat this) → Wait.
-   Fill pressure must NOT bypass this — that was why JT/Giannis still Locked
-   at ~70% own while behind Wed’s 5-lock pace. Last night always OK. */
-function lockOwnBeatProbOk(ownProb, soft, gamesLeft, pack){
+/* Own upside gate: games left + high P(I beat this) → Wait — BUT only when
+   waiting can still keep this night. If a next tip will void the prior score,
+   own Wait is impossible (Giannis 41.5 dies at Thu tip) → allow Lock now. */
+function lockOwnBeatProbOk(ownProb, soft, gamesLeft, pack, r){
   if (!(Number(gamesLeft) > 0)) return true;
   if (ownProb == null || !Number.isFinite(Number(ownProb))) return true;
+  /* Deadline: next tip voids this scored night — Lock now or lose it. */
+  if (r && nextTipVoidsPriorNight(r)) return true;
   const max = soft ? BEAT_PROB_OWN_SOFT : BEAT_PROB_OWN_BANK;
   return Number(ownProb) <= max + 1e-9;
 }
@@ -3032,7 +3043,8 @@ function lockBeatDecision(r, pack, slot, scored, openSlots, soft){
   const rival = parts ? parts.rival : null;
   const own = parts ? parts.own : null;
   const rivalOk = !rivalGate || lockBeatProbOk(rival, soft);
-  const ownOk = lockOwnBeatProbOk(own, soft, rowGamesLeft(r), pack);
+  const ownOk = lockOwnBeatProbOk(own, soft, rowGamesLeft(r), pack, r);
+  const deadline = nextTipVoidsPriorNight(r);
   return {
     ok: rivalOk && ownOk,
     rivalOk: rivalOk,
@@ -3040,7 +3052,8 @@ function lockBeatDecision(r, pack, slot, scored, openSlots, soft){
     parts: parts,
     rival: rival,
     own: own,
-    rivalGate: rivalGate
+    rivalGate: rivalGate,
+    deadline: deadline
   };
 }
 
@@ -3875,10 +3888,10 @@ function switchExcludeSet(opts){
   return new Set([].concat(raw).map(String));
 }
 
-/* League lock rule: you may only lock a played night if that player never
-   went start → bench after that game. Benching forfeits that night’s lock;
-   restart them later to lock a different game. Never treat sitting as free.
-   Deep under-floor trash (beyond soft band) is not a real lock to protect. */
+/* League lock rules for a played unlockable night:
+   - Benching forfeits it.
+   - The player’s next tip also voids it (cannot lock the previous game once
+     the next one starts). Stay-start only preserves it until that tip. */
 function playedNightLockAtRisk(r){
   if (!r || r.locked || isImmovable(r)) return false;
   const scored = latestLockableFp(r);
@@ -3896,11 +3909,19 @@ function forfeitLockPhrase(r){
   const next = nextGamePhrase(r.scout) || nextGameLabel(r.scout);
   return ' · bench forfeits '
     + formatFp(scored) + ' lock'
-    + (next ? (' · restart later (' + next + ') to lock another') : ' · restart later to lock another');
+    + (next
+      ? (' · next tip (' + next + ') also voids prior — lock before tip or lose it')
+      : '');
 }
 
 function stayStartLockPhrase(r){
   if (!playedNightLockAtRisk(r)) return '';
+  if (nextTipVoidsPriorNight(r)){
+    const next = nextGamePhrase(r.scout) || nextGameLabel(r.scout);
+    return ' · lock before next tip'
+      + (next ? (' (' + next + ')') : '')
+      + ' — that tip voids this night';
+  }
   return ' · stay start — benching forfeits this night\'s lock';
 }
 
@@ -5207,7 +5228,7 @@ function buildRecRaw(r, pack, opts){
   }
 
   /* Not locking this night → tip-order may free the slot for an earlier tip.
-     Benching forfeits any played night’s lock; restart later to lock another. */
+     Benching forfeits any played night’s lock; next tip also voids the prior. */
   const tipAlt = tipOrderSwitchTarget(r, pack, switchOpts);
   if (tipAlt && tipAlt.row){
     const inName = shortPlayerName(tipAlt.row.p);
@@ -5908,7 +5929,7 @@ function playerRowHtml(r){
       + ' at ' + (r.slotLabel || 'slot') + ' · ' + formatFp(r.lockPts)
       + ' — click to edit or clear.')
     : (!stillStart
-      ? ('On the bench — last night is not bankable (must stay started after tip). Restart later to lock another game.')
+      ? ('On the bench — last night is not bankable (must stay started after tip). Next tip also voids a prior unlockable night.')
       : (liveUnfinished
         ? ('Game still live — wait for FINAL before Bankable / Lock.'
           + (ovPts != null || openPts != null
@@ -5921,7 +5942,7 @@ function playerRowHtml(r){
           : (canLock
             ? ('Bankable night'
               + (openPts != null ? (' @ ' + formatFp(openPts)) : '')
-              + ' — stay started to keep it; benching forfeits. Click to lock / edit FP.')
+              + ' — lock before next tip (that tip voids it); benching also forfeits. Click to lock / edit FP.')
             : 'Click the score chip to enter FP, or confirm a scored night above.'))));
   const bucketCls = r.bucket === 'IR' ? ' ir'
     : (r.bucket === 'TX' ? ' taxi' : (!r.starter ? ' bench' : ''));
@@ -6595,7 +6616,7 @@ function render(){
     'Build ' + (window.MATCHUP_BUILD || '—') + '. '
     + 'Lineup slots mirror Sleeper (read-only). '
     + 'Confirm locks pulls scored nights — you verify Started + final Sleeper FP, then Bankable or Lock now. '
-    + 'Bankable / Lock only after ESPN FINAL — mid-game FP stays live (pace / Wait) until the tip ends; a prior finished Bankable night can still bank while a different tip is live. Benching forfeits. '
+    + 'Bankable / Lock only after ESPN FINAL — mid-game FP stays live (pace / Wait) until the tip ends. A finished night must be locked before that player’s next tip starts (next tip voids the prior game). Benching also forfeits. '
     + 'Pass = don’t bank this night; if the starter has 0 games left under floor/Bank, Rec Switches in a bench player with an upcoming tip to chase a lock for that slot (Pass only when no fill path). '
     + 'API scores alone never bank. '
     + 'Fantasy weeks are Monday–Sunday; games left = remaining logos in that week. '
