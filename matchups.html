@@ -3018,14 +3018,12 @@ function lockBeatProbOk(beatProb, soft){
   return Number(beatProb) <= max + 1e-9;
 }
 
-/* Own upside gate: games left + high P(I beat this) → Wait — BUT only when
-   waiting can still keep this night. If a next tip will void the prior score,
-   own Wait is impossible (Giannis 41.5 dies at Thu tip) → allow Lock now. */
+/* Own upside gate: games left + high P(I beat this) → don’t Lock.
+   If a next tip will void this scored night, high own means *risk it* —
+   chase the next tip (tip-order / Wait), not deadline-Lock the bird in hand. */
 function lockOwnBeatProbOk(ownProb, soft, gamesLeft, pack, r){
   if (!(Number(gamesLeft) > 0)) return true;
   if (ownProb == null || !Number.isFinite(Number(ownProb))) return true;
-  /* Deadline: next tip voids this scored night — Lock now or lose it. */
-  if (r && nextTipVoidsPriorNight(r)) return true;
   const max = soft ? BEAT_PROB_OWN_SOFT : BEAT_PROB_OWN_BANK;
   return Number(ownProb) <= max + 1e-9;
 }
@@ -3057,15 +3055,22 @@ function lockBeatDecision(r, pack, slot, scored, openSlots, soft){
   };
 }
 
-function lockBeatWaitReason(dec, slotLabel){
+function lockBeatWaitReason(dec, slotLabel, r){
   const lab = String(slotLabel || '').toUpperCase();
   if (dec && !dec.rivalOk){
     return ' · hold — rivals likely top this @ ' + lab
       + (isUtilSlotLabel(lab) ? '' : ' · no UTIL left');
   }
   if (dec && !dec.ownOk){
-    return ' · hold — likely to beat this yourself'
-      + (dec.own != null ? (' (' + Math.round(dec.own * 100) + '% own)') : '');
+    const ownBit = dec.own != null ? (' (' + Math.round(dec.own * 100) + '% own)') : '';
+    if (dec.deadline || (r && nextTipVoidsPriorNight(r))){
+      const next = r ? (nextGamePhrase(r.scout) || nextGameLabel(r.scout)) : null;
+      return ' · risk next tip'
+        + (next ? (' (' + next + ')') : '')
+        + ' — voids prior'
+        + ownBit;
+    }
+    return ' · hold — likely to beat this yourself' + ownBit;
   }
   return '';
 }
@@ -4055,8 +4060,9 @@ function outFillSwitchTarget(r, pack, opts){
    Never pull a bench piece that can fill an OUT/Sit start slot first. */
 function tipOrderSwitchTarget(r, pack, opts){
   if (isImmovable(r) || isBenchRow(r)) return null;
-  /* Still bankable in a start slot — never bench (would forfeit the lock). */
-  if (isBankableNow(r, pack)) return null;
+  /* Still bankable — never bench unless we’re explicitly risking a voided
+     prior night for high own upside (allowForfeitBankable). */
+  if (isBankableNow(r, pack) && !(opts && opts.allowForfeitBankable)) return null;
   /* OUT slots fill via outFillSwitchTarget — don’t tip-order over a live tip. */
   if (isRuledOutStart(r, pack)) return null;
   /* Live + on pace (or no reading yet) — don’t tip-order Switch mid-game. */
@@ -4855,7 +4861,7 @@ function buildRecRaw(r, pack, opts){
           ? bankMeetPhrase(scored, bank, bankStyle, r.dist, null, weekMode, weekNeed)
           : bestLeftLockPhrase(r, pack, slot, scored))
           + beatProbPhrase(r, pack, slot, scored, beatOpts)
-          + lockBeatWaitReason(benchDec, slot.label),
+          + lockBeatWaitReason(benchDec, slot.label, r),
         cls: 'rec-wait',
         beatProb: benchBeatP,
         beatProbOwn: benchDec.own
@@ -5040,12 +5046,47 @@ function buildRecRaw(r, pack, opts){
         }, slot);
       }
       if (gamesLeft > 0 && (!floorDec.rivalOk || !floorDec.ownOk)){
+        if (floorDec.ownOk === false && floorDec.deadline){
+          const riskOpts = Object.assign({}, switchOpts, {allowForfeitBankable: true});
+          const tipRisk = tipOrderSwitchTarget(r, pack, riskOpts);
+          if (tipRisk && tipRisk.row && tipRisk.kind === 'tip'){
+            const inName = shortPlayerName(tipRisk.row.p);
+            const inTip = nextGamePhrase(tipRisk.row.scout, nowMs);
+            const holdUntil = nextPhrase || nextLbl || 'later';
+            const outCover = tipOrderOutCoverPhrase(r, pack, tipRisk, riskOpts);
+            return attachSwitchMeta({
+              action: 'switch',
+              label: switchOutLabel(tipRisk),
+              reason: nearFloorPhrase(scored, dowNow)
+                + beatProbPhrase(r, pack, slot, scored, {subjectRow: r, openSlots: open})
+                + lockBeatWaitReason(floorDec, slot.label, r)
+                + ' · start ' + inName + (inTip ? (' (' + inTip + ')') : '') + ' first'
+                + ' · slot back by ' + holdUntil
+                + outCover
+                + forfeitLockPhrase(r),
+              cls: 'rec-switch',
+              beatProb: floorDec.rival,
+              beatProbOwn: floorDec.own
+            }, tipRisk, r);
+          }
+          return {
+            action: 'wait',
+            label: 'Wait',
+            reason: nearFloorPhrase(scored, dowNow)
+              + beatProbPhrase(r, pack, slot, scored, {subjectRow: r, openSlots: open})
+              + lockBeatWaitReason(floorDec, slot.label, r)
+              + (nextPhrase ? (' · next ' + nextPhrase) : ''),
+            cls: 'rec-wait',
+            beatProb: floorDec.rival,
+            beatProbOwn: floorDec.own
+          };
+        }
         return {
           action: 'wait',
           label: 'Wait',
           reason: nearFloorPhrase(scored, dowNow)
             + beatProbPhrase(r, pack, slot, scored, {subjectRow: r, openSlots: open})
-            + lockBeatWaitReason(floorDec, slot.label)
+            + lockBeatWaitReason(floorDec, slot.label, r)
             + (nextPhrase ? (' · next ' + nextPhrase) : '')
             + stayStartLockPhrase(r),
           cls: 'rec-wait',
@@ -5111,12 +5152,49 @@ function buildRecRaw(r, pack, opts){
     const whyCore = bankHit
       ? bankMeetPhrase(scored, bank, bankStyle, r.dist, dowNow, weekMode, weekNeed)
       : bestLeftLockPhrase(r, pack, slot, scored);
+    /* High own + next tip voids prior → risk it: tip-order today’s slate
+       (or Wait for their next tip), don’t deadline-Lock the bird in hand. */
+    if (beatDec.ownOk === false && beatDec.deadline){
+      const riskOpts = Object.assign({}, switchOpts, {allowForfeitBankable: true});
+      const tipRisk = tipOrderSwitchTarget(r, pack, riskOpts);
+      if (tipRisk && tipRisk.row && tipRisk.kind === 'tip'){
+        const inName = shortPlayerName(tipRisk.row.p);
+        const inTip = nextGamePhrase(tipRisk.row.scout, nowMs);
+        const holdUntil = nextPhrase || nextLbl || 'later';
+        const outCover = tipOrderOutCoverPhrase(r, pack, tipRisk, riskOpts);
+        return attachSwitchMeta({
+          action: 'switch',
+          label: switchOutLabel(tipRisk),
+          reason: whyCore
+            + beatProbPhrase(r, pack, slot, scored, beatOpts)
+            + lockBeatWaitReason(beatDec, slot.label, r)
+            + ' · start ' + inName + (inTip ? (' (' + inTip + ')') : '') + ' first'
+            + ' · slot back by ' + holdUntil
+            + outCover
+            + forfeitLockPhrase(r),
+          cls: 'rec-switch',
+          beatProb: beatP,
+          beatProbOwn: beatDec.own
+        }, tipRisk, r);
+      }
+      return {
+        action: 'wait',
+        label: 'Wait',
+        reason: whyCore
+          + beatProbPhrase(r, pack, slot, scored, beatOpts)
+          + lockBeatWaitReason(beatDec, slot.label, r)
+          + (nextPhrase ? (' · next ' + nextPhrase) : ''),
+        cls: 'rec-wait',
+        beatProb: beatP,
+        beatProbOwn: beatDec.own
+      };
+    }
     return {
       action: 'wait',
       label: 'Wait',
       reason: whyCore
         + beatProbPhrase(r, pack, slot, scored, beatOpts)
-        + lockBeatWaitReason(beatDec, slot.label)
+        + lockBeatWaitReason(beatDec, slot.label, r)
         + stayStartLockPhrase(r),
       cls: 'rec-wait',
       beatProb: beatP,
@@ -6640,7 +6718,8 @@ function render(){
     + Math.round(BEAT_PROB_LOCK_SOFT * 100) + '% soft / ≤'
     + Math.round(BEAT_PROB_LOCK_BANK * 100) + '% Bank (UTIL overflow can skip rival gate); '
     + 'own ≤' + Math.round(BEAT_PROB_OWN_SOFT * 100) + '% soft / ≤'
-    + Math.round(BEAT_PROB_OWN_BANK * 100) + '% Bank even when UTIL is open — high own upside → Wait. '
+    + Math.round(BEAT_PROB_OWN_BANK * 100) + '% Bank even when UTIL is open — high own upside → don’t Lock. '
+    + 'If a next tip will void the scored night, high own means risk it (tip-order / Wait for next tip), not deadline-Lock. '
     + 'Last night bypasses the own gate (fill pressure does not). '
     + 'Leftover rivals: players who fit this slot and have no other open lock path (locking PG @ 35 still leaves G/UTIL for other guards). '
     + 'UTIL is three separate lock-ins banked in order (strongest night = UTIL 1st). '
