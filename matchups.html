@@ -5228,6 +5228,46 @@ function buildRecRaw(r, pack, opts){
     const whyCore = bankHit
       ? bankMeetPhrase(scored, bank, bankStyle, r.dist, dowNow, weekMode, weekNeed)
       : bestLeftLockPhrase(r, pack, slot, scored);
+    /* Chase win: Bank hit is too safe vs Bank/Avg slate — Wait (not need÷slots). */
+    const chaseWait = chaseWinShouldWait(r, pack, scored, slot);
+    if (chaseWait){
+      if (nextTipVoidsPriorNight(r)){
+        const riskOpts = Object.assign({}, switchOpts, {allowForfeitBankable: true});
+        const tipRisk = tipOrderSwitchTarget(r, pack, riskOpts);
+        if (tipRisk && tipRisk.row && tipRisk.kind === 'tip'){
+          const inName = shortPlayerName(tipRisk.row.p);
+          const inTip = nextGamePhrase(tipRisk.row.scout, nowMs);
+          const holdUntil = nextPhrase || nextLbl || 'later';
+          const outCover = tipOrderOutCoverPhrase(r, pack, tipRisk, riskOpts);
+          return attachSwitchMeta({
+            action: 'switch',
+            label: switchOutLabel(tipRisk),
+            reason: whyCore
+              + beatProbPhrase(r, pack, slot, scored, beatOpts)
+              + chaseWinWaitPhrase(chaseWait)
+              + ' · start ' + inName + (inTip ? (' (' + inTip + ')') : '') + ' first'
+              + ' · slot back by ' + holdUntil
+              + outCover
+              + forfeitLockPhrase(r),
+            cls: 'rec-switch',
+            beatProb: beatP,
+            beatProbOwn: beatDec && beatDec.own
+          }, tipRisk, r);
+        }
+      }
+      return {
+        action: 'wait',
+        label: 'Wait',
+        reason: whyCore
+          + (slot ? beatProbPhrase(r, pack, slot, scored, beatOpts) : '')
+          + chaseWinWaitPhrase(chaseWait)
+          + (nextPhrase ? (' · next ' + nextPhrase) : '')
+          + stayStartLockPhrase(r),
+        cls: 'rec-wait',
+        beatProb: beatP,
+        beatProbOwn: beatDec && beatDec.own
+      };
+    }
     if (slot){
       const curLab = r.slotLabel ? String(r.slotLabel).toUpperCase() : null;
       const moved = curLab && slot.label !== curLab;
@@ -5744,12 +5784,14 @@ function renderAdvice(pair, leftPack, rightPack){
       : '')
     + '). Roster plan (beat opp) is <strong>' + planTarget + '</strong>'
     + (weekPlan.manual ? ' (edited)' : ' (auto)')
-    + (weekPlan.vsGoal >= -5
+    + (weekPlan.vsGoal >= -CHASE_BEHIND_FP
       ? ' — on pace to beat.'
       : (' — about <strong>' + Math.round(Math.abs(weekPlan.vsGoal)) + '</strong> short of beating.'))
     + ' Weekly goal <strong>' + weeklyGoal + '</strong> is second'
-    + (weekPlan.vsWeekly >= -5 ? ' — on pace.' : (' — ~'
+    + (weekPlan.vsWeekly >= -CHASE_BEHIND_FP ? ' — on pace.' : (' — ~'
       + Math.round(Math.abs(weekPlan.vsWeekly)) + ' shy.'))
+    + ' Chase Rec needs ≥' + CHASE_MIN_LOCKS + ' locks and ~'
+    + CHASE_BEHIND_FP + '+ FP behind (Banks/Avgs — not need÷slots).'
     + ' Edit the roster plan in the Week plan panel.</li>');
 
   const focusPts = sideLockedFpTotal(focusSide);
@@ -5764,8 +5806,8 @@ function renderAdvice(pair, leftPack, rightPack){
     + Math.round(focusPts) + '</strong>–<strong>' + Math.round(oppPts) + '</strong> vs '
     + escapeHtml(oppSide.franchise.team)
     + sleeperBits
-    + (margin > 5 ? ' · you lead — protect banks, don’t force fringe nights.'
-      : (margin < -5 ? ' · trailing — chase upside; fringe Bank ≥ still applies.'
+    + (margin > CHASE_BEHIND_FP ? ' · you lead — protect banks, don’t force fringe nights.'
+      : (margin < -CHASE_BEHIND_FP ? ' · trailing — chase upside when ≥' + CHASE_MIN_LOCKS + ' locks in; fringe Bank ≥ still applies.'
         : ' · tight — bank quality nights only.'))
     + '</li>');
 
@@ -6166,14 +6208,112 @@ function resolvePlanTarget(pair, focusPack, oppPack, focusSide, oppSide){
   return {target: auto, manual: false, auto: auto};
 }
 
+/* Chase only after half the lock-ins are banked, and only when clearly
+   behind the beat-opp plan. Untriggers automatically when projection catches up. */
+const CHASE_MIN_LOCKS = 5; /* half of 10 lock slots */
+const CHASE_BEHIND_FP = 12;
+/* Wait must improve week projection by this much vs locking the Bank hit. */
+const CHASE_WAIT_EDGE_FP = 5;
+
 function weekPlanModeFrom(plan){
   if (!plan) return 'climb400';
   const vsPlan = Number(plan.projected) - Number(plan.planTarget);
   const vsWeekly = Number(plan.projected) - Number(plan.weeklyGoal);
-  /* Beat-opponent roster plan first; 400 weekly goal second. */
-  if (Number.isFinite(vsPlan) && vsPlan < -5) return 'chase';
-  if (Number.isFinite(vsWeekly) && vsWeekly < -5) return 'climb400';
+  const lockedN = Number(plan.lockedN);
+  const halfDone = Number.isFinite(lockedN) && lockedN >= CHASE_MIN_LOCKS;
+  /* Beat-opponent roster plan first; 400 weekly goal second.
+     Chase needs ≥ half locks + meaningful deficit — not Mon panic. */
+  if (halfDone && Number.isFinite(vsPlan) && vsPlan < -CHASE_BEHIND_FP) return 'chase';
+  if (Number.isFinite(vsWeekly) && vsWeekly < -CHASE_BEHIND_FP) return 'climb400';
   return 'protect';
+}
+
+/* Expected FP for a remaining lock seat: personal Bank ≥, else Avg.
+   Never need÷slots — only player marks. */
+function rowFutureLockExp(r){
+  if (!r) return null;
+  const bank = r.bank && r.bank.mark != null ? Number(r.bank.mark) : NaN;
+  if (Number.isFinite(bank) && bank > 0) return bank;
+  const mean = r.dist && r.dist.mean != null ? Number(r.dist.mean) : NaN;
+  if (Number.isFinite(mean) && mean > 0) return mean;
+  return null;
+}
+
+/* Floor-clear scored night that can fill a remaining lock seat. */
+function rowScoredLockExp(r){
+  if (!r) return null;
+  const scored = latestLockableFp(r);
+  if (scored == null || !Number.isFinite(Number(scored))) return null;
+  if (!clearsAbsoluteMinLock(Number(scored))) return null;
+  return Number(scored);
+}
+
+/* Week locked-FP projection from personal Banks/Avgs (+ optional overrides).
+   fixPid/fixExp = bank this night now. skipScoredPid = leave that scored
+   night out and use that player's Bank/Avg (or drop them if no games left). */
+function projectWeekLockTotal(pack, opts){
+  const options = opts || {};
+  const slots = (window.LockInDist && LockInDist.LOCK_SLOTS) || 10;
+  const lockedSum = lockedFpTotal(pack);
+  const lockedN = (pack && pack.lockedScores || []).length;
+  const slotsLeft = Math.max(0, slots - lockedN);
+  if (!(slotsLeft > 0)) return lockedSum;
+  const fixPid = options.fixPid != null ? String(options.fixPid) : null;
+  const fixExp = options.fixExp != null ? Number(options.fixExp) : NaN;
+  const skipScoredPid = options.skipScoredPid != null
+    ? String(options.skipScoredPid) : null;
+  const fills = [];
+  (pack && pack.rows || []).forEach(r => {
+    if (!r || r.locked) return;
+    if (isIrRow(r) || isTaxiRow(r)) return;
+    const pid = String(r.pid);
+    if (fixPid && pid === fixPid && Number.isFinite(fixExp)){
+      fills.push(fixExp);
+      return;
+    }
+    const gamesLeft = rowGamesLeft(r);
+    const skipScored = skipScoredPid && pid === skipScoredPid;
+    if (!skipScored){
+      const scored = rowScoredLockExp(r);
+      if (scored != null){
+        fills.push(scored);
+        return;
+      }
+    }
+    if (!(gamesLeft > 0)) return;
+    const fut = rowFutureLockExp(r);
+    if (fut != null) fills.push(fut);
+  });
+  fills.sort((a, b) => b - a);
+  let add = 0;
+  for (let i = 0; i < fills.length && i < slotsLeft; i++) add += fills[i];
+  return lockedSum + add;
+}
+
+/* Chase mode: personal Bank hit, but waiting (Bank/Avg slate) projects a
+   better beat-opp total than locking this night. No need÷slots bar. */
+function chaseWinShouldWait(r, pack, scored, slot){
+  if (!r || !pack || scored == null || !Number.isFinite(Number(scored))) return null;
+  if (packWeekPlanMode(pack) !== 'chase') return null;
+  if (!(rowGamesLeft(r) > 0)) return null;
+  const open = openLockSlots(pack);
+  if (slot && isUtilSlotLabel(slot.label) && utilLastSeatsFull(pack, open)) return null;
+  const s = Number(scored);
+  const projLock = projectWeekLockTotal(pack, {fixPid: r.pid, fixExp: s});
+  const projWait = projectWeekLockTotal(pack, {skipScoredPid: r.pid});
+  if (!(projWait > projLock + CHASE_WAIT_EDGE_FP)) return null;
+  return {
+    projLock: projLock,
+    projWait: projWait,
+    edge: projWait - projLock
+  };
+}
+
+function chaseWinWaitPhrase(chase){
+  if (!chase) return '';
+  return ' · wait improves beat proj ('
+    + Math.round(chase.projLock) + '→' + Math.round(chase.projWait)
+    + ') · chase win';
 }
 
 /* Apply beat-opponent plan + weekly-goal mode, then rebuild Focus Recs. */
@@ -6339,9 +6479,9 @@ function buildWeekLockPlan(pack, opts){
   let pace = 'thin';
   if (slotsLeft === 0){
     pace = lockedSum + 1e-9 >= goal ? 'hit' : 'short';
-  } else if (vsGoal >= -5){
+  } else if (vsGoal >= -CHASE_BEHIND_FP){
     pace = 'on';
-  } else if (vsGoal >= -25){
+  } else if (vsGoal >= -(CHASE_BEHIND_FP * 2 + 1)){
     pace = 'close';
   } else {
     pace = 'behind';
@@ -6370,7 +6510,8 @@ function buildWeekLockPlan(pack, opts){
     mode: weekPlanModeFrom({
       projected: projected,
       planTarget: goal,
-      weeklyGoal: weeklyGoal
+      weeklyGoal: weeklyGoal,
+      lockedN: lockedN
     }),
     lockedLines,
     chosen,
@@ -6558,7 +6699,9 @@ function renderWeekPlan(focusSide, focusPack, plan){
             : ' · banks ~' + Math.round(built.avgPlan) + ', need upside.'));
       }
       if (built.mode === 'chase'){
-        bits.push('Rec is chasing the beat target.');
+        bits.push('Rec is chasing the beat target (≥'
+          + CHASE_MIN_LOCKS + ' locks · ≥' + CHASE_BEHIND_FP
+          + ' FP behind · Banks/Avgs, not need÷slots).');
       } else if (built.mode === 'climb400'){
         bits.push('Beat target on pace — Rec climbs weekly goal <strong>'
           + built.weeklyGoal + '</strong> next.');
@@ -6727,6 +6870,10 @@ function render(){
     + 'Roster plan is the editable beat-opponent target (auto = opp projected/locked + 1). '
     + 'Weekly goal stays ' + LOCK_FP_GOAL + '. Rec prioritizes beating the roster plan first, '
     + 'then climbing ' + LOCK_FP_GOAL + '. Need/lock on the week plan is team pace only — Rec Bank ≥ stays personal. '
+    + 'Chase mode auto-on after ≥' + CHASE_MIN_LOCKS + ' locks and ≥' + CHASE_BEHIND_FP
+    + ' FP behind the beat plan (untriggers when the score catches up). '
+    + 'In chase, a personal Bank hit Waits when Bank/Avg slate projection beats locking that night by >'
+    + CHASE_WAIT_EDGE_FP + ' FP — never need÷remaining-slots as a Lock bar. '
     + 'Under each name: last score (click to edit — sticky, API won’t overwrite) beside Avg (last 25), then next tip / games left. '
     + 'Rec shows Bank ≥; stars/starters near-miss (±' + BANK_CLOSE_STAR_FP
     + ') on their last game, when behind lock pace (target ' + LOCK_PACE_BEFORE_FRI
