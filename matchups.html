@@ -2701,6 +2701,23 @@ function pendingUtilLockRows(pack){
   return rows;
 }
 
+/* UTIL starters with a played night still at risk (bench/next tip voids it). */
+function pendingUtilBankableRows(pack){
+  return pendingUtilLockRows(pack).filter(o => playedNightLockAtRisk(o));
+}
+
+/* Last open seats are UTIL, and every open UTIL is already occupied by a
+   bankable night. Bench "rivals" cannot enter without forfeiting one of
+   those scores — Rec must pick Lock order, not Wait-for-rivals. */
+function utilLastSeatsFull(pack, openSlots){
+  const open = openSlots || openLockSlots(pack);
+  const openUtil = (open || []).filter(s => s && isUtilSlotLabel(s.label));
+  if (!openUtil.length) return false;
+  const openNonUtil = openNonUtilLockSlots(open);
+  if (openNonUtil.length) return false;
+  return pendingUtilBankableRows(pack).length >= openUtil.length;
+}
+
 /* 0 = UTIL 1st (bank first), 1 = 2nd, 2 = 3rd. Earlier locks reserve
    stronger UTIL-only leftovers so later UTILs don’t double-count them. */
 function utilLockOrdinalFor(r, pack){
@@ -3025,7 +3042,10 @@ function lockOwnBeatProbOk(ownProb, soft, gamesLeft, pack, r){
 /* Combined Lock beat decision: rival gate (slot) + own gate (self-wait). */
 function lockBeatDecision(r, pack, slot, scored, openSlots, soft){
   if (!r || !pack || !slot || scored == null){
-    return {ok: true, rivalOk: true, ownOk: true, parts: null, rivalGate: false};
+    return {
+      ok: true, rivalOk: true, ownOk: true, parts: null,
+      rivalGate: false, utilLastSeats: false
+    };
   }
   const open = openSlots || openLockSlots(pack);
   const parts = slotScoreBeatParts(
@@ -3034,7 +3054,10 @@ function lockBeatDecision(r, pack, slot, scored, openSlots, soft){
   const rivalGate = beatProbGatesLock(open, slot.label);
   const rival = parts ? parts.rival : null;
   const own = parts ? parts.own : null;
-  const rivalOk = !rivalGate || lockBeatProbOk(rival, soft);
+  /* Only UTIL left + every UTIL seat already holds a bankable night →
+     rival Wait is fake (can't start BN without forfeiting one). Lock order. */
+  const utilLastSeats = isUtilSlotLabel(slot.label) && utilLastSeatsFull(pack, open);
+  const rivalOk = !rivalGate || utilLastSeats || lockBeatProbOk(rival, soft);
   const ownOk = lockOwnBeatProbOk(own, soft, rowGamesLeft(r), pack, r);
   const deadline = nextTipVoidsPriorNight(r);
   return {
@@ -3045,7 +3068,8 @@ function lockBeatDecision(r, pack, slot, scored, openSlots, soft){
     rival: rival,
     own: own,
     rivalGate: rivalGate,
-    deadline: deadline
+    deadline: deadline,
+    utilLastSeats: utilLastSeats
   };
 }
 
@@ -5019,6 +5043,9 @@ function buildRecRaw(r, pack, opts){
           && !lockBeatProbOk(floorDec.rival, true)
           ? ' · UTIL open · rivals ok'
           : ' · under floor · bank anyway';
+        const lastSeatsBit = floorDec.utilLastSeats
+          ? ' · last UTIL seats — can\'t start anyone else without forfeit'
+          : '';
         const weekN = r.scout && r.scout.gamesThisWeek != null
           ? Number(r.scout.gamesThisWeek) : NaN;
         const lightBit = Number.isFinite(weekN) && weekN <= 2
@@ -5030,6 +5057,7 @@ function buildRecRaw(r, pack, opts){
           reason: nearFloorPhrase(scored, dowNow)
             + moveBit
             + utilOpenBit
+            + lastSeatsBit
             + lightBit
             + beatProbPhrase(r, pack, slot, scored, {subjectRow: r, openSlots: open})
             + stayStartLockPhrase(r)
@@ -5204,6 +5232,9 @@ function buildRecRaw(r, pack, opts){
       const curLab = r.slotLabel ? String(r.slotLabel).toUpperCase() : null;
       const moved = curLab && slot.label !== curLab;
       const utilLast = isUtilSlotLabel(slot.label) ? ' · UTIL last' : '';
+      const lastSeatsBit = beatDec && beatDec.utilLastSeats
+        ? ' · last UTIL seats — can\'t start anyone else without forfeit'
+        : '';
       const moveBit = moved ? (' · use ' + slot.label + (isUtilSlotLabel(curLab) ? ' not UTIL' : '')) : '';
       const pathBit = bankHit ? lockSlotPathWhy(r, slot, pack, open) : '';
       const beatBit = beatProbPhrase(r, pack, slot, scored, beatOpts);
@@ -5214,7 +5245,7 @@ function buildRecRaw(r, pack, opts){
       return attachLockSlotMeta({
         action: 'lock',
         label: 'Lock · ' + slot.label,
-        reason: whyCore + moveBit + pathBit + beatBit + utilOpenBit + utilLast + urgency,
+        reason: whyCore + moveBit + pathBit + beatBit + utilOpenBit + lastSeatsBit + utilLast + urgency,
         cls: 'rec-lock',
         beatProb: beatP,
         beatProbOwn: beatDec && beatDec.own
@@ -6719,6 +6750,8 @@ function render(){
     + 'UTIL is three separate lock-ins banked in order (strongest night = UTIL 1st). '
     + 'UTIL 1st leftovers cannot fill any open non-UTIL slot; '
     + 'UTIL 2nd/3rd reserve the stronger leftovers for earlier UTIL locks first. '
+    + 'When only UTIL seats remain open and each already holds a bankable night, '
+    + 'rival Wait is skipped — starting BN forfeits one of those scores, so Rec Locks in cascade order. '
     + 'Beat-% uses scored night, else Bank ≥, else Avg. '
     + 'Live clock at the top drives tip-relative Recs (in Xm / later today / tipped). '
     + 'While a starter’s game is live, Rec projects FP pace to Bank (wall-clock tip→~2.25h) and holds Switch while on pace; behind-pace can free the slot. '
