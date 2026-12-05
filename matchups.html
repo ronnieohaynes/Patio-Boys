@@ -3623,29 +3623,48 @@ function isBetterStarter(a, b){
   return playerStartQuality(a) > playerStartQuality(b) + 1e-9;
 }
 
-/* Next tip timestamp for tip-order lineup (earlier tip wins when >30m apart). */
-function nextTipMs(scout){
-  function fromTip(tipIso, ymd){
-    if (tipIso){
-      const t = Date.parse(tipIso);
-      if (Number.isFinite(t)) return t;
-    }
-    if (ymd && String(ymd).length >= 8){
-      const s = String(ymd);
-      const t = Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), 23, 59);
-      if (Number.isFinite(t)) return t;
-    }
-    return null;
+/* Parse tip ISO / YMD into ms. */
+function tipMsFrom(tipIso, ymd){
+  if (tipIso){
+    const t = Date.parse(tipIso);
+    if (Number.isFinite(t)) return t;
   }
+  if (ymd && String(ymd).length >= 8){
+    const s = String(ymd);
+    const t = Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), 23, 59);
+    if (Number.isFinite(t)) return t;
+  }
+  return null;
+}
+
+/* Next tip timestamp for tip-order lineup (earlier tip wins when >30m apart).
+   Prefer an upcoming tip — a stale nextGame from the scored night made
+   tip-order miss Tatum Sat vs Harden’s already-played tip. */
+function nextTipMs(scout, nowMs){
+  const now = nowMs != null ? Number(nowMs) : Date.now();
   const next = scout && scout.nextGame;
   if (next){
-    const t = fromTip(next.tipIso, next.date);
-    if (t != null) return t;
+    const t = tipMsFrom(next.tipIso, next.date);
+    if (t != null && tipStillUpcoming(t, now)) return t;
   }
   const slate = (scout && scout.slate) || [];
-  const row = slate.find(s => s.kind === 'opp');
+  let best = null;
+  for (let i = 0; i < slate.length; i++){
+    const row = slate[i];
+    if (!row || row.kind !== 'opp') continue;
+    const t = tipMsFrom(row.tipIso, row.date);
+    if (t == null || !tipStillUpcoming(t, now)) continue;
+    if (best == null || t < best) best = t;
+  }
+  if (best != null) return best;
+  /* Fall back to raw nextGame even if past (callers that need any tip). */
+  if (next){
+    const t = tipMsFrom(next.tipIso, next.date);
+    if (t != null) return t;
+  }
+  const row = slate.find(s => s && s.kind === 'opp');
   if (!row) return null;
-  return fromTip(row.tipIso, row.date);
+  return tipMsFrom(row.tipIso, row.date);
 }
 
 /* Bank ≥ is a rounded integer. Stars/starters get 1 FP near-miss slack.
@@ -6319,6 +6338,48 @@ function projectWeekLockTotal(pack, opts){
   return lockedSum + add;
 }
 
+/* Chase forfeit: scan BN for upcoming tip + Bank/Avg that beats scored.
+   Does not use betterSwitchTarget (that bails while bankable) or require
+   tip-order “earlier than my next” when nextGame was stale. */
+function chaseForfeitBenchTarget(r, pack, scored, opts){
+  if (!r || isImmovable(r) || isBenchRow(r)) return null;
+  const s = Number(scored);
+  if (!Number.isFinite(s)) return null;
+  const slotLabel = r.slotLabel && r.slotLabel !== 'BN'
+    ? String(r.slotLabel).toUpperCase() : null;
+  if (!slotLabel) return null;
+  const nowMs = Date.now();
+  const excluded = switchExcludeSet(opts);
+  const outReserved = outFillReservedBenchPids(pack, opts);
+  let best = null;
+  (pack.rows || []).forEach(o => {
+    if (!o || o.pid === r.pid || isImmovable(o)) return;
+    if (excluded && excluded.has(String(o.pid))) return;
+    if (!isBenchRow(o)) return;
+    const inj = o.scout && o.scout.injury;
+    if (isOutInjury(inj)) return;
+    if (!fitsLockSlot(o.p, slotLabel)) return;
+    if (outReserved.has(String(o.pid))) return;
+    const theirNext = nextTipMs(o.scout, nowMs);
+    if (!tipStillUpcoming(theirNext, nowMs)) return;
+    const up = rowFutureLockExp(o);
+    if (up == null || !(up > s + CHASE_WAIT_EDGE_FP)) return;
+    if (!best
+      || up > best.up + 1e-9
+      || (Math.abs(up - best.up) < 1e-9 && theirNext < best.tip)){
+      best = {
+        row: o,
+        into: slotLabel,
+        why: 'chase win · higher Bank/Avg',
+        kind: 'chase',
+        up: up,
+        tip: theirNext
+      };
+    }
+  });
+  return best;
+}
+
 /* Bench In whose Bank/Avg clears this scored night by chase edge. */
 function chaseWinBenchUpgrade(r, pack, scored, switchOpts){
   if (!r || !pack || scored == null) return null;
@@ -6326,9 +6387,10 @@ function chaseWinBenchUpgrade(r, pack, scored, switchOpts){
   if (!Number.isFinite(s)) return null;
   const riskOpts = Object.assign({}, switchOpts || {}, {allowForfeitBankable: true});
   const alt = tipOrderSwitchTarget(r, pack, riskOpts)
-    || betterSwitchTarget(r, pack, riskOpts);
+    || betterSwitchTarget(r, pack, riskOpts)
+    || chaseForfeitBenchTarget(r, pack, scored, riskOpts);
   if (!alt || !alt.row) return null;
-  const up = rowFutureLockExp(alt.row);
+  const up = alt.up != null ? Number(alt.up) : rowFutureLockExp(alt.row);
   if (up == null || !(up > s + CHASE_WAIT_EDGE_FP)) return null;
   return {alt: alt, up: up, edge: up - s};
 }
