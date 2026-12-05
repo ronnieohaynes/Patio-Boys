@@ -6255,6 +6255,22 @@ function rowScoredLockExp(r){
   return Number(scored);
 }
 
+/* Only bank-ready (or last-night) scored fills count in chase projection.
+   Under-Bank nights with games left use Bank/Avg instead — otherwise Tatum
+   31.5 on BN blocks Harden 33 → Tatum Bank 40 chase Switch. */
+function rowBankReadyScoredExp(r, pack){
+  const scored = rowScoredLockExp(r);
+  if (scored == null) return null;
+  const gamesLeft = rowGamesLeft(r);
+  if (!(gamesLeft > 0)) return scored;
+  const bank = r.bank && r.bank.mark != null ? Number(r.bank.mark) : null;
+  const style = r.bank && r.bank.style;
+  if (meetsBank(scored, bank, style, r.dist, null, packWeekPlanMode(pack), gamesLeft, pack)){
+    return scored;
+  }
+  return null;
+}
+
 /* Week locked-FP projection from personal Banks/Avgs (+ optional overrides).
    fixPid/fixExp = bank this night now. skipScoredPid = leave that scored
    night out and use that player's Bank/Avg (or drop them if no games left). */
@@ -6281,7 +6297,7 @@ function projectWeekLockTotal(pack, opts){
     const gamesLeft = rowGamesLeft(r);
     const skipScored = skipScoredPid && pid === skipScoredPid;
     if (!skipScored){
-      const scored = rowScoredLockExp(r);
+      const scored = rowBankReadyScoredExp(r, pack);
       if (scored != null){
         fills.push(scored);
         return;
