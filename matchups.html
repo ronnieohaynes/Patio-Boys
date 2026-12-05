@@ -5228,32 +5228,36 @@ function buildRecRaw(r, pack, opts){
     const whyCore = bankHit
       ? bankMeetPhrase(scored, bank, bankStyle, r.dist, dowNow, weekMode, weekNeed)
       : bestLeftLockPhrase(r, pack, slot, scored);
-    /* Chase win: Bank hit is too safe vs Bank/Avg slate — Wait (not need÷slots). */
+    /* Chase win: Bank hit is too safe vs Bank/Avg slate — Wait/Switch.
+       Win matters more than last-UTIL seat protection: may forfeit bankable. */
     const chaseWait = chaseWinShouldWait(r, pack, scored, slot);
     if (chaseWait){
-      if (nextTipVoidsPriorNight(r)){
-        const riskOpts = Object.assign({}, switchOpts, {allowForfeitBankable: true});
-        const tipRisk = tipOrderSwitchTarget(r, pack, riskOpts);
-        if (tipRisk && tipRisk.row && tipRisk.kind === 'tip'){
-          const inName = shortPlayerName(tipRisk.row.p);
-          const inTip = nextGamePhrase(tipRisk.row.scout, nowMs);
-          const holdUntil = nextPhrase || nextLbl || 'later';
-          const outCover = tipOrderOutCoverPhrase(r, pack, tipRisk, riskOpts);
-          return attachSwitchMeta({
-            action: 'switch',
-            label: switchOutLabel(tipRisk),
-            reason: whyCore
-              + beatProbPhrase(r, pack, slot, scored, beatOpts)
-              + chaseWinWaitPhrase(chaseWait)
-              + ' · start ' + inName + (inTip ? (' (' + inTip + ')') : '') + ' first'
-              + ' · slot back by ' + holdUntil
-              + outCover
-              + forfeitLockPhrase(r),
-            cls: 'rec-switch',
-            beatProb: beatP,
-            beatProbOwn: beatDec && beatDec.own
-          }, tipRisk, r);
-        }
+      const riskOpts = Object.assign({}, switchOpts, {allowForfeitBankable: true});
+      const tipRisk = tipOrderSwitchTarget(r, pack, riskOpts)
+        || betterSwitchTarget(r, pack, riskOpts);
+      if (tipRisk && tipRisk.row){
+        const inName = shortPlayerName(tipRisk.row.p);
+        const inTip = nextGamePhrase(tipRisk.row.scout, nowMs);
+        const holdUntil = nextPhrase || nextLbl || 'later';
+        const outCover = tipOrderOutCoverPhrase(r, pack, tipRisk, riskOpts);
+        const seatsBit = chaseWait.lastUtilSeats
+          ? ' · win > last UTIL seats — forfeit ok'
+          : '';
+        return attachSwitchMeta({
+          action: 'switch',
+          label: switchOutLabel(tipRisk),
+          reason: whyCore
+            + beatProbPhrase(r, pack, slot, scored, beatOpts)
+            + chaseWinWaitPhrase(chaseWait)
+            + seatsBit
+            + ' · start ' + inName + (inTip ? (' (' + inTip + ')') : '') + ' first'
+            + ' · slot back by ' + holdUntil
+            + outCover
+            + forfeitLockPhrase(r),
+          cls: 'rec-switch',
+          beatProb: beatP,
+          beatProbOwn: beatDec && beatDec.own
+        }, tipRisk, r);
       }
       return {
         action: 'wait',
@@ -5261,6 +5265,9 @@ function buildRecRaw(r, pack, opts){
         reason: whyCore
           + (slot ? beatProbPhrase(r, pack, slot, scored, beatOpts) : '')
           + chaseWinWaitPhrase(chaseWait)
+          + (chaseWait.lastUtilSeats
+            ? ' · win > last UTIL seats'
+            : '')
           + (nextPhrase ? (' · next ' + nextPhrase) : '')
           + stayStartLockPhrase(r),
         cls: 'rec-wait',
@@ -6291,13 +6298,12 @@ function projectWeekLockTotal(pack, opts){
 }
 
 /* Chase mode: personal Bank hit, but waiting (Bank/Avg slate) projects a
-   better beat-opp total than locking this night. No need÷slots bar. */
+   better beat-opp total than locking this night. No need÷slots bar.
+   Win > last-UTIL seat protection — chase may forfeit a bankable UTIL night. */
 function chaseWinShouldWait(r, pack, scored, slot){
   if (!r || !pack || scored == null || !Number.isFinite(Number(scored))) return null;
   if (packWeekPlanMode(pack) !== 'chase') return null;
   if (!(rowGamesLeft(r) > 0)) return null;
-  const open = openLockSlots(pack);
-  if (slot && isUtilSlotLabel(slot.label) && utilLastSeatsFull(pack, open)) return null;
   const s = Number(scored);
   const projLock = projectWeekLockTotal(pack, {fixPid: r.pid, fixExp: s});
   const projWait = projectWeekLockTotal(pack, {skipScoredPid: r.pid});
@@ -6305,7 +6311,9 @@ function chaseWinShouldWait(r, pack, scored, slot){
   return {
     projLock: projLock,
     projWait: projWait,
-    edge: projWait - projLock
+    edge: projWait - projLock,
+    lastUtilSeats: !!(slot && isUtilSlotLabel(slot.label)
+      && utilLastSeatsFull(pack, openLockSlots(pack)))
   };
 }
 
@@ -6899,6 +6907,7 @@ function render(){
     + 'UTIL 2nd/3rd reserve the stronger leftovers for earlier UTIL locks first. '
     + 'When only UTIL seats remain open and each already holds a bankable night, '
     + 'rival Wait is skipped — starting BN forfeits one of those scores, so Rec Locks in cascade order. '
+    + 'Exception: in chase mode the win comes first — if Bank/Avg projection improves by forfeiting a last-UTIL bankable for a better tip/Avg start, Rec Switches/Waits instead of Lock. '
     + 'Beat-% uses scored night, else Bank ≥, else Avg. '
     + 'Live clock at the top drives tip-relative Recs (in Xm / later today / tipped). '
     + 'While a starter’s game is live, Rec projects FP pace to Bank (wall-clock tip→~2.25h) and holds Switch while on pace; behind-pace can free the slot. '
