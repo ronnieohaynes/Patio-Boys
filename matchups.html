@@ -5648,12 +5648,22 @@ function processSwitchAlerts(pack){
   const now = Date.now();
   (pack.rows || []).forEach(r => {
     if (!notifyEligibleSwitchRow(r)) return;
-    const name = shortPlayerName(r.p) || 'Player';
+    const outName = shortPlayerName(r.p) || 'Player';
+    const inRow = r.rec.switchPid != null
+      ? packRowByPid(pack, r.rec.switchPid)
+      : null;
+    const inName = inRow
+      ? (shortPlayerName(inRow.p) || 'Player')
+      : null;
+    /* Header: Switch {in} for {out} — e.g. Switch Sarr for Barrett. */
+    const switchTitle = inName
+      ? ('Switch ' + inName + ' for ' + outName)
+      : ('Switch for ' + outName);
     const key = switchAlertKey(r);
     if (!store.has(key)){
       store.add(key);
       fireSwitchNote(
-        'Matchup · Switch ' + name,
+        switchTitle,
         (r.rec.label || 'Switch') + (r.rec.reason ? (' — ' + r.rec.reason) : ''),
         'pb-sw-' + String(r.pid)
       );
@@ -5667,8 +5677,8 @@ function processSwitchAlerts(pack){
     store.add(warnKey);
     const mins = Math.max(0, Math.round(delta / 60000));
     fireSwitchNote(
-      'Matchup · tip in ' + mins + 'm',
-      name + ': ' + (r.rec.label || 'Switch')
+      switchTitle + ' · tip in ' + mins + 'm',
+      outName + ': ' + (r.rec.label || 'Switch')
         + (r.rec.reason ? (' — ' + r.rec.reason) : ''),
       'pb-tip-' + String(r.pid)
     );
