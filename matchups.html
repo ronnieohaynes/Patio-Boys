@@ -3587,9 +3587,9 @@ function dowBankHint(nowMs){
 
 /* Tips within this window → start the better player (Avg), not strict tip order.
    Mon–Thu: 2h so Allen 4:30 competes with Buzelis 4:00 (quality wins).
-   Fri–Sun: keep 30m — weekend tip-order stays tight. */
-const TIP_CLOSE_MS = 30 * 60 * 1000;
-const TIP_COMPARE_MS_WEEKDAY = 2 * 60 * 60 * 1000;
+   Fri–Sun: 1h — weekend still tighter than midweek. */
+const TIP_CLOSE_MS = 60 * 60 * 1000; /* Fri–Sun */
+const TIP_COMPARE_MS_WEEKDAY = 2 * 60 * 60 * 1000; /* Mon–Thu */
 
 function isTipCompareWeekday(dow){
   const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
@@ -3602,7 +3602,7 @@ function tipCompareWindowMs(dow){
 }
 
 function tipCompareWindowPhrase(dow){
-  return isTipCompareWeekday(dow) ? '2h' : '30m';
+  return isTipCompareWeekday(dow) ? '2h' : '1h';
 }
 
 function tipsWithinCloseWindow(aMs, bMs, dow){
@@ -4089,7 +4089,7 @@ function outFillSwitchTarget(r, pack, opts){
 
 /* Tip-order: if this starter isn’t banking now, free the slot for a bench
    player who tips clearly sooner (outside the compare window). Tips within
-   the window (Mon–Thu 2h / Fri–Sun 30m) → better player starts (Avg) ONLY
+   the window (Mon–Thu 2h / Fri–Sun 1h) → better player starts (Avg) ONLY
    when that bench tips at/before this starter — never yank an earlier tip
    for a later “better” tip. Mon–Thu also ranks earlier tip-order candidates
    within 2h of each other by quality (Allen 4:30 vs Buzelis 4:00).
@@ -7019,7 +7019,7 @@ function render(){
     + 'Bank ≥ freezes at lock time. '
     + 'Score color vs Avg/Bank: red below Avg, yellow between Avg and Bank, green at/near Bank. '
     + 'Rec Lock prefers PG–C before UTIL. Rec suggests tip-order Switch / Wait — each bench sub is assigned to one best starter slot (not the same Switch on four rows). '
-    + 'Mon–Thu tip compare window is 2h (quality wins among unlocked bench tips in that window — e.g. Allen 4:30 vs Buzelis 4:00); Fri–Sun stays 30m. '
+    + 'Mon–Thu tip compare window is 2h (quality wins among unlocked bench tips in that window — e.g. Allen 4:30 vs Buzelis 4:00); Fri–Sun is 1h. '
     + 'Alerts on notifies when a Focus starter Rec flips to Switch (bench Ins are silent — no mirror of the same swap) and ~15m before tip while this tab stays open.';
 }
 
