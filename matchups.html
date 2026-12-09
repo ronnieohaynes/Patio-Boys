@@ -3585,15 +3585,32 @@ function dowBankHint(nowMs){
   return floorBit;
 }
 
-/* Tips within this window → start the better player (Avg), not strict tip order. */
+/* Tips within this window → start the better player (Avg), not strict tip order.
+   Mon–Thu: 2h so Allen 4:30 competes with Buzelis 4:00 (quality wins).
+   Fri–Sun: keep 30m — weekend tip-order stays tight. */
 const TIP_CLOSE_MS = 30 * 60 * 1000;
+const TIP_COMPARE_MS_WEEKDAY = 2 * 60 * 60 * 1000;
 
-function tipsWithinCloseWindow(aMs, bMs){
+function isTipCompareWeekday(dow){
+  const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
+  const d = ((Math.floor(day) % 7) + 7) % 7;
+  return d >= 1 && d <= 4; /* Mon–Thu */
+}
+
+function tipCompareWindowMs(dow){
+  return isTipCompareWeekday(dow) ? TIP_COMPARE_MS_WEEKDAY : TIP_CLOSE_MS;
+}
+
+function tipCompareWindowPhrase(dow){
+  return isTipCompareWeekday(dow) ? '2h' : '30m';
+}
+
+function tipsWithinCloseWindow(aMs, bMs, dow){
   if (aMs == null || bMs == null) return false;
   const a = Number(aMs);
   const b = Number(bMs);
   if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
-  return Math.abs(a - b) <= TIP_CLOSE_MS;
+  return Math.abs(a - b) <= tipCompareWindowMs(dow);
 }
 
 /* True when the next tip is still in the future — never Switch someone in
@@ -4025,7 +4042,7 @@ function tipOrderOutCoverPhrase(r, pack, chosen, opts){
     const theirNext = nextTipMs(o.scout);
     if (theirNext == null || !tipStillUpcoming(theirNext, nowMs)) return;
     if (!(theirNext < chosenTip - 1e-9)) return;
-    if (myNext != null && !(theirNext < myNext - TIP_CLOSE_MS)) return;
+    if (myNext != null && !(theirNext < myNext - tipCompareWindowMs())) return;
     const outs = outStartsBenchCanFill(o, pack);
     const over = outs[0];
     bits.push(
@@ -4071,10 +4088,12 @@ function outFillSwitchTarget(r, pack, opts){
 }
 
 /* Tip-order: if this starter isn’t banking now, free the slot for a bench
-   player who tips clearly sooner (>30m). Tips within 30m → better player
-   starts (higher Avg) ONLY when that bench tips at/before this starter —
-   never yank an earlier tip for a later “better” tip (Turner 4pm→Buzelis
-   4:30→Podz 5pm cycles). Benching forfeits any played night still unlockable.
+   player who tips clearly sooner (outside the compare window). Tips within
+   the window (Mon–Thu 2h / Fri–Sun 30m) → better player starts (Avg) ONLY
+   when that bench tips at/before this starter — never yank an earlier tip
+   for a later “better” tip. Mon–Thu also ranks earlier tip-order candidates
+   within 2h of each other by quality (Allen 4:30 vs Buzelis 4:00).
+   Benching forfeits any played night still unlockable.
    Never pull a bench piece that can fill an OUT/Sit start slot first. */
 function tipOrderSwitchTarget(r, pack, opts){
   if (isImmovable(r) || isBenchRow(r)) return null;
@@ -4107,10 +4126,11 @@ function tipOrderSwitchTarget(r, pack, opts){
     if (theirNext == null) return;
     /* Too late — never Switch in a bench player after tip. */
     if (!tipStillUpcoming(theirNext, nowMs)) return;
+    const winMs = tipCompareWindowMs();
     const close = tipsWithinCloseWindow(myNext, theirNext);
-    const clearlyEarlier = theirNext < myNext - TIP_CLOSE_MS;
+    const clearlyEarlier = theirNext < myNext - winMs;
     if (close){
-      /* Within 30m — better start, but never a later tip (anti-cycle). */
+      /* Within compare window of this starter’s tip — better start, never later. */
       if (theirNext > myNext + 1e-9) return;
       /* Don’t forfeit a played unlockable night for a same-tip Avg upgrade
          (Jenkins 30.5 @ 4:30 ≠ Switch Nemby @ 4:30 — no “start first”). */
@@ -4123,11 +4143,19 @@ function tipOrderSwitchTarget(r, pack, opts){
       cands.push({row: o, kind: 'tip', tip: theirNext});
     }
   });
+  const winMs = tipCompareWindowMs();
+  const weekday = isTipCompareWeekday();
   cands.sort((a, b) => {
-    /* Prefer close-window upgrades, then earliest tip, then quality. */
+    /* Prefer close-window upgrades, then tip group, then quality. */
     if (a.kind !== b.kind) return a.kind === 'close' ? -1 : 1;
     if (a.kind === 'close'){
       return playerStartQuality(b.row) - playerStartQuality(a.row);
+    }
+    /* Mon–Thu: tips within 2h compete on quality (Allen 4:30 vs Buzelis 4:00).
+       Fri–Sun: earliest tip first, then quality. */
+    if (weekday && Math.abs(Number(a.tip) - Number(b.tip)) <= winMs){
+      return playerStartQuality(b.row) - playerStartQuality(a.row)
+        || Number(a.tip) - Number(b.tip);
     }
     if (a.tip !== b.tip) return a.tip - b.tip;
     return playerStartQuality(b.row) - playerStartQuality(a.row);
@@ -4135,12 +4163,15 @@ function tipOrderSwitchTarget(r, pack, opts){
   const best = cands[0] || null;
   if (!best) return null;
   const hold = nextGamePhrase(r.scout) || nextGameLabel(r.scout) || 'next tip';
+  const winBit = tipCompareWindowPhrase();
   return {
     row: best.row,
     into: slotLabel,
     why: best.kind === 'close'
-      ? ('better start · tips within 30m of ' + hold)
-      : ('tip order · start before ' + hold),
+      ? ('better start · tips within ' + winBit + ' of ' + hold)
+      : (weekday
+        ? ('tip window ' + winBit + ' · best before ' + hold)
+        : ('tip order · start before ' + hold)),
     kind: best.kind === 'close' ? 'close' : 'tip'
   };
 }
@@ -4243,10 +4274,18 @@ function switchClaimScore(starter, alt){
   } else if (myTip != null && theirTip != null && myTip > theirTip){
     const hoursUntilMine = (myTip - Date.now()) / 3600000;
     const tipGapH = (myTip - theirTip) / 3600000;
-    /* Urgency first: starter tipping sooner needs tonight’s bench more.
-       Cap gap soft so Sun→Fri doesn’t beat Sat→Fri (Buzelis keeps Queen). */
-    score += Math.max(0, 96 - hoursUntilMine) * 80;
-    score += Math.min(24, Math.max(0, tipGapH)) * 8;
+    const tipGapMs = myTip - theirTip;
+    /* Mon–Thu within 2h of other bench tips: quality claims the seat, not
+       “30m earlier.” Weekend keeps soonest-tip urgency. */
+    if (isTipCompareWeekday() && tipGapMs <= tipCompareWindowMs()){
+      score += Math.max(0, playerStartQuality(alt.row) - playerStartQuality(starter));
+      score += Math.max(0, 96 - hoursUntilMine) * 40;
+    } else {
+      /* Urgency first: starter tipping sooner needs tonight’s bench more.
+         Cap gap soft so Sun→Fri doesn’t beat Sat→Fri (Buzelis keeps Queen). */
+      score += Math.max(0, 96 - hoursUntilMine) * 80;
+      score += Math.min(24, Math.max(0, tipGapH)) * 8;
+    }
   }
   score += Number(alt.row.dist && alt.row.dist.mean) || 0;
   const bank = starter.bank && starter.bank.mark != null ? Number(starter.bank.mark) : null;
@@ -4663,14 +4702,15 @@ function benchSwitchInOver(r, pack){
     } else if (myNext != null && theirNext != null && !isBankableNow(o, pack)
       && tipsWithinCloseWindow(myNext, theirNext) && myNext <= theirNext + 1e-9
       && isBetterStarter(r, o)){
-      /* Tips within 30m — better player starts, but only if we tip at/before
-         them (never In over an earlier tip from a later bench — cycles). */
+      /* Tips within compare window — better player starts, but only if we tip
+         at/before them (never In over an earlier tip from a later bench). */
       const theirLbl = nextGamePhrase(o.scout, nowMs) || nextGameLabel(o.scout) || 'their tip';
-      why = 'better start · tips within 30m of ' + theirLbl;
+      why = 'better start · tips within ' + tipCompareWindowPhrase() + ' of ' + theirLbl;
       score = 850 + (myMean - theirMean);
-    } else if (myNext != null && theirNext != null && myNext < theirNext - TIP_CLOSE_MS
+    } else if (myNext != null && theirNext != null
+      && myNext < theirNext - tipCompareWindowMs()
       && !isBankableNow(o, pack)){
-      /* Clearly earlier tip (>30m) — take the slot even with lower Avg. */
+      /* Clearly earlier tip (outside window) — take the slot even with lower Avg. */
       const theirLbl = nextGamePhrase(o.scout, nowMs) || nextGameLabel(o.scout) || 'later tip';
       why = 'earlier tip before their ' + theirLbl;
       score = 800 + Math.max(0, (theirNext - myNext) / 3600000);
@@ -4851,7 +4891,9 @@ function buildRecRaw(r, pack, opts){
         why = 'tips ' + overTip + ' before their ' + (theirTip || 'later tip');
       } else if (over.why && over.why.indexOf('better start') === 0 && overTip){
         why = 'better start · tips ' + overTip
-          + (theirTip ? (' within 30m of ' + theirTip) : ' within 30m');
+          + (theirTip
+            ? (' within ' + tipCompareWindowPhrase() + ' of ' + theirTip)
+            : (' within ' + tipCompareWindowPhrase()));
       }
       return {
         action: 'switch',
@@ -6977,6 +7019,7 @@ function render(){
     + 'Bank ≥ freezes at lock time. '
     + 'Score color vs Avg/Bank: red below Avg, yellow between Avg and Bank, green at/near Bank. '
     + 'Rec Lock prefers PG–C before UTIL. Rec suggests tip-order Switch / Wait — each bench sub is assigned to one best starter slot (not the same Switch on four rows). '
+    + 'Mon–Thu tip compare window is 2h (quality wins among unlocked bench tips in that window — e.g. Allen 4:30 vs Buzelis 4:00); Fri–Sun stays 30m. '
     + 'Alerts on notifies when a Focus starter Rec flips to Switch (bench Ins are silent — no mirror of the same swap) and ~15m before tip while this tab stays open.';
 }
 
