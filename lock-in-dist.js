@@ -237,9 +237,12 @@
   }
 
   /* Score every ESPN box-score line for a Sleeper season year.
-     Returns {samplesByPlayer, per30ByPlayer, per36ByPlayer, mpgByPlayer, fpPerMinByPlayer}
-     where per30/per36 are total FP / total min × 30/36, mpg is total min / games,
-     and fpPerMin is total FP / total min. */
+     Returns {samplesByPlayer, per30ByPlayer, per36ByPlayer, mpgByPlayer, fpPerMinByPlayer,
+     seasonAvgByPlayer, seasonGpByPlayer, seasonMpgByPlayer,
+     priorAvgByPlayer, priorMpgByPlayer, priorNByPlayer}
+     where per30/per36 are total FP / total min × 30/36, mpg is total min / games
+     over the last-N form window, and fpPerMin is total FP / total min.
+     Season / prior maps are the full-season and pre-form windows used for Hot / Rising. */
   function scoreGamelogPlayer(games, fields, scoring){
     const scored = [];
     let fpSum = 0;
@@ -265,6 +268,50 @@
     return out;
   }
 
+  function emptyGamelogSampleMaps(){
+    return {
+      samplesByPlayer: {},
+      per30ByPlayer: {},
+      per36ByPlayer: {},
+      mpgByPlayer: {},
+      fpPerMinByPlayer: {},
+      seasonAvgByPlayer: {},
+      seasonGpByPlayer: {},
+      seasonMpgByPlayer: {},
+      priorAvgByPlayer: {},
+      priorMpgByPlayer: {},
+      priorNByPlayer: {}
+    };
+  }
+
+  function attachPackedFormWindows(maps, pid, allRows, lastN, fields, scoring){
+    const packedAll = scoreGamelogPlayer(allRows, fields, scoring);
+    if (!packedAll) return false;
+    const formRows = takeLastN(allRows, lastN);
+    const packed = scoreGamelogPlayer(formRows, fields, scoring);
+    if (!packed) return false;
+    maps.samplesByPlayer[pid] = packed.scored;
+    if (packed.fpPerMin != null){
+      maps.fpPerMinByPlayer[pid] = packed.fpPerMin;
+      maps.per30ByPlayer[pid] = packed.per30;
+      maps.per36ByPlayer[pid] = packed.per36;
+      maps.mpgByPlayer[pid] = packed.mpg;
+    }
+    maps.seasonAvgByPlayer[pid] = packedAll.fpSum / packedAll.scored.length;
+    maps.seasonGpByPlayer[pid] = packedAll.scored.length;
+    if (packedAll.mpg != null) maps.seasonMpgByPlayer[pid] = packedAll.mpg;
+    const beforeForm = allRows.slice(0, Math.max(0, allRows.length - formRows.length));
+    const priorPacked = beforeForm.length
+      ? scoreGamelogPlayer(takeLastN(beforeForm, lastN), fields, scoring)
+      : null;
+    if (priorPacked){
+      maps.priorAvgByPlayer[pid] = priorPacked.fpSum / priorPacked.scored.length;
+      maps.priorNByPlayer[pid] = priorPacked.scored.length;
+      if (priorPacked.mpg != null) maps.priorMpgByPlayer[pid] = priorPacked.mpg;
+    }
+    return true;
+  }
+
   /* Resolve which gamelog season keys to score. Default = all seasons
      (oldest→newest). opts.seasonOnly limits to statsSeason only (FA last-5). */
   function gamelogSeasonKeysForOpts(statsSeason, opts){
@@ -279,7 +326,8 @@
   }
 
   /* Last LAST_N_GAMES box scores across seasons (oldest→newest), scored under league settings.
-     Pass opts.seasonOnly to keep the window inside statsSeason only. */
+     Pass opts.seasonOnly to keep the window inside statsSeason only.
+     Also returns full-season + prior-window form maps for Hot / Rising. */
   function buildSamplesFromGamelogs(statsSeason, scoring, opts){
     const options = opts || {};
     const lastN = options.lastN != null ? Number(options.lastN) : LAST_N_GAMES;
@@ -293,11 +341,7 @@
       Object.keys(snap.seasons[sk] || {}).forEach(pid => pidSet.add(String(pid)));
     });
     if (!pidSet.size) return null;
-    const samplesByPlayer = {};
-    const per30ByPlayer = {};
-    const per36ByPlayer = {};
-    const mpgByPlayer = {};
-    const fpPerMinByPlayer = {};
+    const maps = emptyGamelogSampleMaps();
     pidSet.forEach(pid => {
       const rows = [];
       seasonKeys.forEach(sk => {
@@ -305,20 +349,11 @@
         if (!games || !games.length) return;
         for (let i = 0; i < games.length; i++) rows.push(games[i]);
       });
-      const packed = scoreGamelogPlayer(takeLastN(rows, lastN), fields, scoring);
-      if (!packed) return;
-      samplesByPlayer[pid] = packed.scored;
-      if (packed.fpPerMin != null){
-        fpPerMinByPlayer[pid] = packed.fpPerMin;
-        per30ByPlayer[pid] = packed.per30;
-        per36ByPlayer[pid] = packed.per36;
-        mpgByPlayer[pid] = packed.mpg;
-      }
+      attachPackedFormWindows(maps, pid, rows, lastN, fields, scoring);
     });
-    return {
-      samplesByPlayer, per30ByPlayer, per36ByPlayer, mpgByPlayer, fpPerMinByPlayer,
+    return Object.assign(maps, {
       lastN: lastN, seasons: seasonKeys, seasonOnly: !!options.seasonOnly
-    };
+    });
   }
 
   /* Chunked scoring so HQ tab clicks can paint between batches. */
@@ -337,11 +372,7 @@
     });
     const pids = Array.from(pidSet);
     if (!pids.length) return null;
-    const samplesByPlayer = {};
-    const per30ByPlayer = {};
-    const per36ByPlayer = {};
-    const mpgByPlayer = {};
-    const fpPerMinByPlayer = {};
+    const maps = emptyGamelogSampleMaps();
     for (let i = 0; i < pids.length; i++){
       const pid = pids[i];
       const rows = [];
@@ -350,22 +381,12 @@
         if (!games || !games.length) continue;
         for (let g = 0; g < games.length; g++) rows.push(games[g]);
       }
-      const packed = scoreGamelogPlayer(takeLastN(rows, lastN), fields, scoring);
-      if (packed){
-        samplesByPlayer[pid] = packed.scored;
-        if (packed.fpPerMin != null){
-          fpPerMinByPlayer[pid] = packed.fpPerMin;
-          per30ByPlayer[pid] = packed.per30;
-          per36ByPlayer[pid] = packed.per36;
-          mpgByPlayer[pid] = packed.mpg;
-        }
-      }
+      attachPackedFormWindows(maps, pid, rows, lastN, fields, scoring);
       if ((i + 1) % chunk === 0) await yieldToMain();
     }
-    return {
-      samplesByPlayer, per30ByPlayer, per36ByPlayer, mpgByPlayer, fpPerMinByPlayer,
+    return Object.assign(maps, {
       lastN: lastN, seasons: seasonKeys, seasonOnly: !!options.seasonOnly
-    };
+    });
   }
 
   /* Full-season FP/G from Sleeper season totals (matches Sleeper app averages). */
@@ -830,6 +851,101 @@
     const stdev = Number(dist.stdev);
     if (!(Number.isFinite(mean) && Number.isFinite(stdev) && stdev > 0)) return null;
     return normalHitRate(mean, stdev, mark);
+  }
+
+  /* FA / waiver form flags vs full-season baseline (last-N window already in dist). */
+  const FORM_HOT_FP_EDGE = 4;
+  const FORM_HOT_SOFT_EDGE = 1.5;
+  const FORM_RISING_MPG_EDGE = 4;
+  const FORM_MIN_SEASON_GP = 8;
+  const FORM_MIN_WINDOW = 3;
+  const FORM_LOCK_HIT_FP = 29;
+  const FORM_BIG_NIGHT_FP = 35;
+  const FORM_SMASH_WATCH = 0.32;
+
+  function formSignals(dist){
+    if (!dist || dist.projOnly){
+      return {
+        hot: false, rising: false, smashWatch: false,
+        formAvg: null, seasonAvg: null, formEdge: null,
+        formMpg: null, priorMpg: null, mpgEdge: null, smashBoomRate: null, smashGrade: null,
+        lockHitN: null, lockHitRate: null, maxFp: null, label: null
+      };
+    }
+    const formAvg = Number.isFinite(Number(dist.formAvg))
+      ? Number(dist.formAvg)
+      : (Number.isFinite(Number(dist.sampleMean))
+        ? Number(dist.sampleMean)
+        : (Number.isFinite(Number(dist.mean)) ? Number(dist.mean) : null));
+    const seasonAvg = Number.isFinite(Number(dist.seasonAvg)) ? Number(dist.seasonAvg) : null;
+    const seasonGp = Number(dist.seasonGp) || 0;
+    const n = Number(dist.n) || 0;
+    const formEdge = (formAvg != null && seasonAvg != null) ? (formAvg - seasonAvg) : null;
+    const formMpg = Number.isFinite(Number(dist.avgMpg)) ? Number(dist.avgMpg) : null;
+    const priorMpg = Number.isFinite(Number(dist.priorMpg)) ? Number(dist.priorMpg) : null;
+    const priorN = Number(dist.priorN) || 0;
+    const mpgEdge = (formMpg != null && priorMpg != null) ? (formMpg - priorMpg) : null;
+    let smashRate = dist.smashBoomRate != null ? Number(dist.smashBoomRate) : null;
+    if (!(Number.isFinite(smashRate))) smashRate = smashBoomRate(dist);
+    const smashGrade = dist.smashGrade || smashGradeFromBoomRate(smashRate);
+    const samples = dist.samples || [];
+    let lockHitN = null;
+    let lockHitRate = null;
+    let maxFp = null;
+    if (samples.length){
+      lockHitN = samples.filter(v => Number(v) >= FORM_LOCK_HIT_FP).length;
+      lockHitRate = lockHitN / samples.length;
+      maxFp = samples.reduce((m, v) => Math.max(m, Number(v) || 0), 0);
+    }
+    const avgHot = !!(formEdge != null
+      && formEdge >= FORM_HOT_FP_EDGE
+      && seasonGp >= FORM_MIN_SEASON_GP
+      && n >= FORM_MIN_WINDOW
+      && seasonAvg != null
+      && Math.abs(formAvg - seasonAvg) > 0.05);
+    /* Multiple lock-size nights only count as Hot when form is also up. */
+    const multiLockHot = !!(lockHitN != null
+      && lockHitN >= 2
+      && n >= 4
+      && formEdge != null
+      && formEdge >= 0
+      && formAvg != null
+      && formAvg >= 18);
+    const boomHot = !!(maxFp != null
+      && maxFp >= FORM_BIG_NIGHT_FP
+      && formEdge != null
+      && formEdge >= FORM_HOT_SOFT_EDGE
+      && n >= 4
+      && seasonGp >= FORM_MIN_SEASON_GP
+      && formAvg != null
+      && formAvg >= 18);
+    const hot = !!(avgHot || multiLockHot || boomHot);
+    const rising = !!(mpgEdge != null
+      && mpgEdge >= FORM_RISING_MPG_EDGE
+      && n >= FORM_MIN_WINDOW
+      && priorN >= FORM_MIN_WINDOW
+      && formMpg != null
+      && formMpg >= 18);
+    const smashWatch = !!(Number.isFinite(smashRate)
+      && smashRate >= FORM_SMASH_WATCH
+      && lockHitN != null
+      && lockHitN >= 1
+      && formAvg != null
+      && formAvg >= 16
+      && formEdge != null
+      && formEdge >= 0.5);
+    let label = null;
+    if (hot && rising) label = 'Hot · Rising';
+    else if (hot) label = 'Hot';
+    else if (rising) label = 'Rising';
+    else if (smashWatch) label = 'Smash';
+    return {
+      hot, rising, smashWatch, formAvg, seasonAvg, formEdge,
+      formMpg, priorMpg, mpgEdge,
+      smashBoomRate: Number.isFinite(smashRate) ? smashRate : null,
+      smashGrade: smashGrade || null,
+      lockHitN, lockHitRate, maxFp, label
+    };
   }
 
   function smashGradeFromBoomRate(rate){
@@ -2496,6 +2612,12 @@
     let per36ByPlayer = {};
     let mpgByPlayer = {};
     let fpPerMinByPlayer = {};
+    let seasonAvgByPlayer = {};
+    let seasonGpByPlayer = {};
+    let seasonMpgByPlayer = {};
+    let priorAvgByPlayer = {};
+    let priorMpgByPlayer = {};
+    let priorNByPlayer = {};
 
     if (usingBox){
       samplesByPlayer = boxPack.samplesByPlayer;
@@ -2503,6 +2625,12 @@
       per36ByPlayer = boxPack.per36ByPlayer || {};
       mpgByPlayer = boxPack.mpgByPlayer || {};
       fpPerMinByPlayer = boxPack.fpPerMinByPlayer || {};
+      seasonAvgByPlayer = boxPack.seasonAvgByPlayer || {};
+      seasonGpByPlayer = boxPack.seasonGpByPlayer || {};
+      seasonMpgByPlayer = boxPack.seasonMpgByPlayer || {};
+      priorAvgByPlayer = boxPack.priorAvgByPlayer || {};
+      priorMpgByPlayer = boxPack.priorMpgByPlayer || {};
+      priorNByPlayer = boxPack.priorNByPlayer || {};
       weeksFound = Object.keys(samplesByPlayer).reduce((m, pid) => Math.max(m, samplesByPlayer[pid].length), 0);
       sampleSource = 'boxscore';
     } else {
@@ -2516,7 +2644,20 @@
       const rawWeekly = buildSamplesByPlayer(weeklyResults, scoreSettings);
       samplesByPlayer = {};
       Object.keys(rawWeekly || {}).forEach(pid => {
-        samplesByPlayer[pid] = takeLastN(rawWeekly[pid], lastN);
+        const all = rawWeekly[pid] || [];
+        samplesByPlayer[pid] = takeLastN(all, lastN);
+        if (all.length){
+          const sum = all.reduce((s, v) => s + v, 0);
+          seasonAvgByPlayer[pid] = sum / all.length;
+          seasonGpByPlayer[pid] = all.length;
+          const form = samplesByPlayer[pid];
+          const before = all.slice(0, Math.max(0, all.length - form.length));
+          if (before.length){
+            const prior = takeLastN(before, lastN);
+            priorAvgByPlayer[pid] = prior.reduce((s, v) => s + v, 0) / prior.length;
+            priorNByPlayer[pid] = prior.length;
+          }
+        }
       });
       sampleSource = 'weekly';
     }
@@ -2529,14 +2670,40 @@
       const pid = distPids[i];
       distMap[pid].sampleWindow = lastN;
       distMap[pid].sampleSource = sampleSource;
-      distMap[pid].seasonAvg = distMap[pid].mean;
-      distMap[pid].seasonGp = distMap[pid].n;
+      const formAvg = Number.isFinite(Number(distMap[pid].sampleMean))
+        ? Number(distMap[pid].sampleMean)
+        : Number(distMap[pid].mean);
+      distMap[pid].formAvg = Number.isFinite(formAvg) ? formAvg : null;
+      const seasonAvg = seasonAvgByPlayer[pid];
+      distMap[pid].seasonAvg = Number.isFinite(Number(seasonAvg))
+        ? Number(seasonAvg)
+        : distMap[pid].mean;
+      const seasonGp = seasonGpByPlayer[pid];
+      distMap[pid].seasonGp = Number.isFinite(Number(seasonGp))
+        ? Number(seasonGp)
+        : distMap[pid].n;
       const p30 = per30ByPlayer[pid];
       if (p30 != null && Number.isFinite(p30)) distMap[pid].avgPer30 = p30;
       const p36 = per36ByPlayer[pid];
       if (p36 != null && Number.isFinite(p36)) distMap[pid].avgPer36 = p36;
       const mpg = mpgByPlayer[pid];
       if (mpg != null && Number.isFinite(mpg)) distMap[pid].avgMpg = mpg;
+      const seasonMpg = seasonMpgByPlayer[pid];
+      if (seasonMpg != null && Number.isFinite(Number(seasonMpg))){
+        distMap[pid].seasonMpg = Number(seasonMpg);
+      }
+      const priorAvg = priorAvgByPlayer[pid];
+      if (priorAvg != null && Number.isFinite(Number(priorAvg))){
+        distMap[pid].priorAvg = Number(priorAvg);
+      }
+      const priorMpg = priorMpgByPlayer[pid];
+      if (priorMpg != null && Number.isFinite(Number(priorMpg))){
+        distMap[pid].priorMpg = Number(priorMpg);
+      }
+      const priorN = priorNByPlayer[pid];
+      if (priorN != null && Number.isFinite(Number(priorN))){
+        distMap[pid].priorN = Number(priorN);
+      }
       const fpm = fpPerMinByPlayer[pid];
       if (fpm != null && Number.isFinite(fpm)){
         distMap[pid].avgFpPerMin = fpm;
@@ -2897,6 +3064,15 @@
     smashGradeFromBase,
     smashGradeClass,
     attachSmashGrade,
+    FORM_HOT_FP_EDGE,
+    FORM_HOT_SOFT_EDGE,
+    FORM_RISING_MPG_EDGE,
+    FORM_MIN_SEASON_GP,
+    FORM_MIN_WINDOW,
+    FORM_LOCK_HIT_FP,
+    FORM_BIG_NIGHT_FP,
+    FORM_SMASH_WATCH,
+    formSignals,
     rosterBankFloor,
     bankDayAdj,
     bankGamesLeftAdj,
