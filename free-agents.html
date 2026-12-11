@@ -163,6 +163,57 @@
     letter-spacing:.04em;text-transform:uppercase;vertical-align:2px;
   }
   .tag.young{background:color-mix(in srgb, var(--green) 22%, transparent);color:var(--green)}
+  .tag.hot{background:color-mix(in srgb, var(--coral) 24%, transparent);color:var(--coral)}
+  .tag.rising{background:color-mix(in srgb, var(--green) 22%, transparent);color:var(--green)}
+  .tag.smash{background:color-mix(in srgb, var(--gold) 22%, transparent);color:var(--gold)}
+  .strip-card.smash{border-left:3px solid var(--gold)}
+  .watch-btn{
+    display:inline-flex;align-items:center;justify-content:center;
+    margin-right:6px;width:22px;height:22px;border-radius:4px;cursor:pointer;
+    border:1px solid var(--hairline);background:var(--surface-2);color:var(--ink-dim);
+    font-size:12px;line-height:1;vertical-align:middle;padding:0;
+  }
+  .watch-btn:hover{color:var(--gold);border-color:var(--ink-dim)}
+  .watch-btn.on{color:var(--gold);border-color:var(--gold);
+    background:color-mix(in srgb, var(--gold) 16%, var(--surface-2))}
+  td.smash .rate{
+    font-family:'Anton',sans-serif;font-size:16px;line-height:1;color:var(--gold);
+  }
+  td.smash .smash-sub{
+    display:block;font-family:'IBM Plex Mono',monospace;font-size:9px;
+    letter-spacing:.04em;text-transform:uppercase;color:var(--ink-dim);margin-top:2px;
+  }
+  .strip-block{margin:0 0 16px}
+  .strip-block h2{
+    font-family:'IBM Plex Mono',monospace;font-size:11px;font-weight:600;color:var(--ink-dim);
+    letter-spacing:.08em;text-transform:uppercase;margin:0 0 8px;
+  }
+  .strip-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+  .strip-card{
+    border:1px solid var(--hairline);border-radius:8px;padding:10px 12px;background:var(--surface);
+  }
+  .strip-card.hot{border-left:3px solid var(--coral)}
+  .strip-card.rising{border-left:3px solid var(--green)}
+  .strip-card .name{font-family:'Anton',sans-serif;text-transform:uppercase;font-size:16px;margin:0;line-height:1}
+  .strip-card .meta{
+    font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--ink-dim);margin:5px 0 0;line-height:1.45;
+  }
+  .strip-card .why{font-size:12px;color:#C9CDD8;margin:6px 0 0;line-height:1.4}
+  .strip-empty{
+    font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--ink-dim);margin:0;
+  }
+  .fa-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+  .btn{
+    background:var(--surface);border:1px solid var(--hairline);border-radius:6px;
+    color:var(--ink-dim);font-family:'IBM Plex Mono',monospace;font-size:11px;
+    font-weight:600;letter-spacing:.04em;text-transform:uppercase;
+    padding:8px 12px;cursor:pointer;
+  }
+  .btn:hover{color:var(--ink);border-color:var(--ink-dim)}
+  .btn.notify-on,.btn.primary{
+    color:var(--ink);border-color:var(--gold);
+    background:color-mix(in srgb, var(--gold) 14%, var(--surface));
+  }
   @media(max-width:720px){
     .hide-sm{display:none}
   }
@@ -205,6 +256,8 @@
         <label for="sortBy">Sort</label>
         <select id="sortBy">
           <option value="rec">Recommendation</option>
+          <option value="hot">Hot / Rising</option>
+          <option value="smash">Smash rate</option>
           <option value="proj">Projected FP/G</option>
           <option value="lock">Lock OVR</option>
           <option value="trade">Trade ★</option>
@@ -217,7 +270,21 @@
       </div>
     </div>
 
+    <div class="fa-tools">
+      <button type="button" class="btn" id="watchOnlyBtn" title="Show only watched free agents">Watchlist</button>
+      <button type="button" class="btn" id="faNotifyBtn" title="Browser alerts when a watched FA flips Hot — keep this tab open">Alerts off</button>
+    </div>
+
     <div class="team-nav" id="teamNav"></div>
+
+    <div class="strip-block" id="risersBlock">
+      <h2>League risers · Hot / Rising / Smash (Pass still ok)</h2>
+      <div class="strip-grid" id="risersGrid"></div>
+    </div>
+    <div class="strip-block" id="watchBlock" hidden>
+      <h2>Your watchlist</h2>
+      <div class="strip-grid" id="watchGrid"></div>
+    </div>
 
     <div class="report-head">
       <h1 id="teamTitle">Targets</h1>
@@ -232,6 +299,7 @@
             <th>#</th>
             <th data-sort="name" data-label="Player">Player</th>
             <th data-sort="lockOvr" data-label="Lock">Lock</th>
+            <th data-sort="smashRate" data-label="Smash">Smash</th>
             <th data-sort="tradeScore" data-label="Trade ★">Trade ★</th>
             <th class="role hide-sm" data-sort="role" data-label="Role">Role</th>
             <th class="hide-sm" data-sort="age" data-label="Age">Age</th>
@@ -247,7 +315,7 @@
 
 <script>
 (function(){
-  var v = new URLSearchParams(location.search).get('nocache') || '20261117-faseason5';
+  var v = new URLSearchParams(location.search).get('nocache') || '20261210-fahot1';
   /* nba-gamelogs-snapshot.js is lazy-loaded by LockInDist (~1.4MB). */
   ['hq-share.js','2k-ratings-snapshot.js','nba-proj-consensus.js','nba-contracts-snapshot.js','team-needs.js','lock-in-dist.js','table-sort.js'].forEach(function(src){
     document.write('<script src="'+src+'?v='+encodeURIComponent(v)+'"><\/script>');
@@ -304,13 +372,45 @@ function matchesPosFilter(poss, filter){
   return set.has(filter);
 }
 
+const FA_WATCH_LS = 'pb-fa-watch-v1';
+const FA_WATCH_NOTIFY_LS = 'pb-fa-watch-notify-v1';
+const FA_WATCH_SEEN_LS = 'pb-fa-watch-seen-v1';
+
+function loadWatchIds(){
+  try {
+    const raw = JSON.parse(localStorage.getItem(FA_WATCH_LS) || '[]');
+    return new Set((Array.isArray(raw) ? raw : []).map(String).filter(Boolean));
+  } catch (e){
+    return new Set();
+  }
+}
+function saveWatchIds(){
+  try { localStorage.setItem(FA_WATCH_LS, JSON.stringify([...state.watchIds])); }
+  catch (e){ /* ignore */ }
+}
+function isWatched(pid){
+  return state.watchIds.has(String(pid));
+}
+function toggleWatch(pid){
+  const id = String(pid);
+  if (state.watchIds.has(id)) state.watchIds.delete(id);
+  else state.watchIds.add(id);
+  saveWatchIds();
+  render();
+  processFaWatchAlerts(true);
+}
+
 const state = {
   teams: [],
   agents: [],
   slots: [],
   selectedTeam: MY_TEAM,
   scoredByTeam: {},
-  tableSort: {key: 'rec', dir: 'desc'}
+  tableSort: {key: 'rec', dir: 'desc'},
+  watchIds: loadWatchIds(),
+  watchOnly: false,
+  notifyOn: false,
+  _notifySeeded: false
 };
 
 const SORT_SELECT_TO_KEY = {
@@ -318,14 +418,18 @@ const SORT_SELECT_TO_KEY = {
   proj: 'metric',
   lock: 'lockOvr',
   trade: 'tradeScore',
-  age: 'age'
+  age: 'age',
+  hot: 'formScore',
+  smash: 'smashRate'
 };
 const SORT_KEY_TO_SELECT = {
   rec: 'rec',
   metric: 'proj',
   lockOvr: 'lock',
   tradeScore: 'trade',
-  age: 'age'
+  age: 'age',
+  formScore: 'hot',
+  smashRate: 'smash'
 };
 
 /* FA Lock uses a short window — role players' minutes swing fast. */
@@ -548,8 +652,108 @@ function makeRecord(pid, playerDb, projById, lockDist, effectiveOrders){
       : (lock && lock.avgFpPerMin != null ? Number(lock.avgFpPerMin) : null),
     sampleN: lock && lock.n != null ? lock.n : null,
     sampleWindow: lock && lock.sampleWindow != null ? Number(lock.sampleWindow) : FA_LOCK_LAST_N,
-    role
+    role,
+    ...faFormFields(lock)
   };
+}
+
+function faFormFields(lock){
+  const empty = {
+    formAvg: null, seasonAvg: null, formEdge: null,
+    formMpg: null, priorMpg: null, mpgEdge: null,
+    smashRate: null, smashGrade: null,
+    lockHitN: null, lockHitRate: null, maxFp: null,
+    formHot: false, formRising: false, formSmashWatch: false,
+    formLabel: null, formScore: 0
+  };
+  if (!lock) return empty;
+  const sig = (window.LockInDist && typeof LockInDist.formSignals === 'function')
+    ? LockInDist.formSignals(lock)
+    : null;
+  if (!sig){
+    const smashRate = lock.smashBoomRate != null ? Number(lock.smashBoomRate) : null;
+    return Object.assign({}, empty, {
+      smashRate: Number.isFinite(smashRate) ? smashRate : null,
+      smashGrade: lock.smashGrade || null
+    });
+  }
+  const formScore = (sig.hot ? 100 : 0)
+    + (sig.rising ? 40 : 0)
+    + (sig.smashWatch ? 25 : 0)
+    + (sig.formEdge != null ? Math.max(0, sig.formEdge) * 4 : 0)
+    + (sig.mpgEdge != null ? Math.max(0, sig.mpgEdge) * 2 : 0)
+    + (sig.smashBoomRate != null ? sig.smashBoomRate * 30 : 0)
+    + (sig.lockHitN != null ? sig.lockHitN * 3 : 0)
+    + (sig.maxFp != null ? Math.max(0, sig.maxFp - 28) * 0.5 : 0);
+  return {
+    formAvg: sig.formAvg,
+    seasonAvg: sig.seasonAvg,
+    formEdge: sig.formEdge,
+    formMpg: sig.formMpg,
+    priorMpg: sig.priorMpg,
+    mpgEdge: sig.mpgEdge,
+    smashRate: sig.smashBoomRate,
+    smashGrade: sig.smashGrade,
+    lockHitN: sig.lockHitN,
+    lockHitRate: sig.lockHitRate,
+    maxFp: sig.maxFp,
+    formHot: !!sig.hot,
+    formRising: !!sig.rising,
+    formSmashWatch: !!sig.smashWatch,
+    formLabel: sig.label,
+    formScore
+  };
+}
+
+function smashCellHtml(a){
+  if (a.smashRate == null || !Number.isFinite(Number(a.smashRate))){
+    return '<td class="num smash">—</td>';
+  }
+  const pct = Math.round(Number(a.smashRate) * 100);
+  const bits = ['Smash boom rate ' + pct + '%'];
+  if (a.smashGrade) bits.push('grade ' + a.smashGrade);
+  if (a.lockHitN != null && a.sampleN != null){
+    bits.push(a.lockHitN + '/' + a.sampleN + ' nights ≥'
+      + ((window.LockInDist && LockInDist.FORM_LOCK_HIT_FP) || 29) + ' FP');
+  }
+  if (a.formAvg != null && a.seasonAvg != null){
+    bits.push('last ' + (a.sampleWindow || FA_LOCK_LAST_N) + ' '
+      + a.formAvg.toFixed(1) + ' vs season ' + a.seasonAvg.toFixed(1));
+  }
+  return '<td class="smash" title="' + escapeHtml(bits.join(' · ')) + '">'
+    + '<span class="rate">' + pct + '%</span>'
+    + (a.smashGrade ? '<span class="smash-sub">' + escapeHtml(a.smashGrade) + '</span>' : '')
+    + '</td>';
+}
+
+function formTagsHtml(a){
+  let html = '';
+  if (a.formHot) html += '<span class="tag hot">Hot</span>';
+  if (a.formRising) html += '<span class="tag rising">Rising</span>';
+  if (!a.formHot && !a.formRising && a.formSmashWatch){
+    html += '<span class="tag smash">Smash</span>';
+  }
+  return html;
+}
+
+function formWhyText(a){
+  const bits = [];
+  if (a.formHot && a.formAvg != null && a.seasonAvg != null){
+    bits.push('Last ' + (a.sampleWindow || FA_LOCK_LAST_N) + ' '
+      + a.formAvg.toFixed(1) + ' FP vs season ' + a.seasonAvg.toFixed(1));
+  }
+  if (a.formRising && a.formMpg != null && a.priorMpg != null){
+    bits.push('Minutes ' + a.formMpg.toFixed(1) + ' vs prior '
+      + a.priorMpg.toFixed(1) + ' mpg');
+  }
+  if (a.smashRate != null){
+    bits.push('Smash ' + Math.round(a.smashRate * 100) + '%'
+      + (a.smashGrade ? ' (' + a.smashGrade + ')' : ''));
+  }
+  if (a.lockHitN != null && a.sampleN != null && a.lockHitN > 0){
+    bits.push(a.lockHitN + '/' + a.sampleN + ' lock-size nights');
+  }
+  return bits.join(' · ') || 'Form spike';
 }
 
 function tradeStarsHtml(n){
@@ -835,10 +1039,19 @@ function filteredAgents(){
   const pos = document.getElementById('posFilter').value;
   const q = normalizeName(document.getElementById('search').value);
   return scored.filter(a => {
+    if (state.watchOnly && !isWatched(a.id)) return false;
     if (!matchesPosFilter(a.positions, pos)) return false;
     if (!q) return true;
     return normalizeName(a.name).includes(q) || normalizeName(a.nbaTeam).includes(q);
   });
+}
+
+function leagueFormAgents(){
+  return (state.agents || []).filter(a => a && (a.formHot || a.formRising || a.formSmashWatch));
+}
+
+function watchedAgents(){
+  return (state.agents || []).filter(a => a && isWatched(a.id));
 }
 
 function filteredList(){
@@ -852,6 +1065,8 @@ function filteredList(){
       if (key === 'name') return row.name;
       if (key === 'metric') return row.metric;
       if (key === 'lockOvr') return row.lockOvr;
+      if (key === 'smashRate') return row.smashRate;
+      if (key === 'formScore') return row.formScore;
       if (key === 'tradeScore') return row.tradeScore != null ? row.tradeScore : row.tradeStars;
       if (key === 'role') return row.role;
       if (key === 'age') return Number.isFinite(row.age) ? row.age : null;
@@ -928,17 +1143,172 @@ function recCellHtml(a){
     + '</td>';
 }
 
+function stripCardHtml(a, kind){
+  const cls = a.formHot ? 'hot' : (a.formRising ? 'rising' : (a.formSmashWatch ? 'smash' : ''));
+  const team = currentTeam();
+  const scored = team && state.scoredByTeam[team.team]
+    ? state.scoredByTeam[team.team].find(x => String(x.id) === String(a.id))
+    : null;
+  const verdict = scored ? (scored.verdict || 'Pass') : '';
+  return '<article class="strip-card ' + cls + '">'
+    + '<h3 class="name">' + escapeHtml(a.name) + formTagsHtml(a) + '</h3>'
+    + '<p class="meta">' + escapeHtml(a.pos) + ' \u00b7 ' + escapeHtml(a.nbaTeam || 'FA')
+    + (a.lockOvr != null ? ' \u00b7 Lock ' + Math.round(a.lockOvr) : '')
+    + (a.smashRate != null ? ' \u00b7 Smash ' + Math.round(a.smashRate * 100) + '%' : '')
+    + (verdict ? ' \u00b7 ' + escapeHtml(verdict) + ' for ' + escapeHtml(team.team) : '')
+    + '</p>'
+    + '<p class="why">' + escapeHtml(formWhyText(a))
+    + (kind === 'watch' && !a.formHot && !a.formRising && !a.formSmashWatch ? ' · watching' : '')
+    + '</p></article>';
+}
+
+function renderStrips(){
+  const risers = leagueFormAgents()
+    .slice()
+    .sort((a, b) => (b.formScore || 0) - (a.formScore || 0)
+      || (b.smashRate || 0) - (a.smashRate || 0)
+      || String(a.name).localeCompare(String(b.name)))
+    .slice(0, 6);
+  const risersGrid = document.getElementById('risersGrid');
+  if (risersGrid){
+    risersGrid.innerHTML = risers.length
+      ? risers.map(a => stripCardHtml(a, 'riser')).join('')
+      : '<p class="strip-empty">No Hot / Rising / Smash free agents in the current last-'
+        + FA_LOCK_LAST_N + ' window.</p>';
+  }
+  const watched = watchedAgents()
+    .slice()
+    .sort((a, b) => (b.formScore || 0) - (a.formScore || 0)
+      || String(a.name).localeCompare(String(b.name)));
+  const watchBlock = document.getElementById('watchBlock');
+  const watchGrid = document.getElementById('watchGrid');
+  if (watchBlock && watchGrid){
+    watchBlock.hidden = !watched.length;
+    watchGrid.innerHTML = watched.length
+      ? watched.map(a => stripCardHtml(a, 'watch')).join('')
+      : '';
+  }
+  const watchOnlyBtn = document.getElementById('watchOnlyBtn');
+  if (watchOnlyBtn){
+    watchOnlyBtn.classList.toggle('primary', !!state.watchOnly);
+    watchOnlyBtn.textContent = state.watchOnly
+      ? ('Watchlist · ' + state.watchIds.size)
+      : ('Watchlist' + (state.watchIds.size ? ' · ' + state.watchIds.size : ''));
+  }
+}
+
+function faNotifySupported(){
+  return typeof Notification !== 'undefined';
+}
+function faNotifyPref(){
+  try { return localStorage.getItem(FA_WATCH_NOTIFY_LS) === '1'; } catch (e){ return false; }
+}
+function setFaNotifyPref(on){
+  try { localStorage.setItem(FA_WATCH_NOTIFY_LS, on ? '1' : '0'); } catch (e){ /* ignore */ }
+}
+function loadFaWatchSeen(){
+  try {
+    const raw = JSON.parse(localStorage.getItem(FA_WATCH_SEEN_LS) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch (e){ return {}; }
+}
+function saveFaWatchSeen(map){
+  try { localStorage.setItem(FA_WATCH_SEEN_LS, JSON.stringify(map || {})); }
+  catch (e){ /* ignore */ }
+}
+function faHotFingerprint(a){
+  return String(a.id) + '|hot|'
+    + (a.formAvg != null ? a.formAvg.toFixed(1) : 'x')
+    + '|' + (a.lockHitN != null ? a.lockHitN : '0');
+}
+function updateFaNotifyBtn(){
+  const btn = document.getElementById('faNotifyBtn');
+  if (!btn) return;
+  if (!faNotifySupported()){
+    btn.disabled = true;
+    btn.classList.remove('notify-on', 'primary');
+    btn.textContent = 'Alerts n/a';
+    btn.title = 'This browser does not support notifications';
+    return;
+  }
+  const granted = Notification.permission === 'granted';
+  const on = !!(state.notifyOn && granted);
+  btn.disabled = false;
+  btn.classList.toggle('notify-on', on);
+  btn.classList.toggle('primary', on);
+  btn.textContent = on ? 'Alerts on' : 'Alerts off';
+  btn.title = on
+    ? 'Alerts on — notifies when a watched FA flips Hot. Keep this tab open (background OK).'
+    : 'Turn on browser alerts when a watched FA flips Hot';
+}
+async function toggleFaNotify(){
+  if (!faNotifySupported()) return;
+  if (state.notifyOn && Notification.permission === 'granted'){
+    state.notifyOn = false;
+    setFaNotifyPref(false);
+    updateFaNotifyBtn();
+    return;
+  }
+  let perm = Notification.permission;
+  if (perm !== 'granted'){
+    try { perm = await Notification.requestPermission(); }
+    catch (e){ perm = 'denied'; }
+  }
+  state.notifyOn = perm === 'granted';
+  setFaNotifyPref(state.notifyOn);
+  if (state.notifyOn){
+    state._notifySeeded = false;
+    processFaWatchAlerts(true);
+  }
+  updateFaNotifyBtn();
+}
+function processFaWatchAlerts(seedOnly){
+  if (!state.notifyOn || !faNotifySupported() || Notification.permission !== 'granted') return;
+  const seen = loadFaWatchSeen();
+  const watched = watchedAgents();
+  let changed = false;
+  watched.forEach(a => {
+    if (!(a.formHot || (a.lockHitN != null && a.lockHitN >= 2))) return;
+    const key = faHotFingerprint(a);
+    const prev = seen[String(a.id)];
+    if (seedOnly || !state._notifySeeded){
+      seen[String(a.id)] = key;
+      changed = true;
+      return;
+    }
+    if (prev === key) return;
+    seen[String(a.id)] = key;
+    changed = true;
+    try {
+      const n = new Notification(
+        (a.formLabel || 'Hot') + ' · ' + a.name,
+        {
+          body: formWhyText(a) + (a.nbaTeam ? ' · ' + a.nbaTeam : ''),
+          tag: 'fa-watch-' + a.id,
+          renotify: false
+        }
+      );
+      setTimeout(() => { try { n.close(); } catch (e){ /* ignore */ } }, 12000);
+    } catch (e){ /* ignore */ }
+  });
+  state._notifySeeded = true;
+  if (changed) saveFaWatchSeen(seen);
+}
+
 function render(){
   const team = currentTeam();
   if (!team) return;
   const color = TEAM_COLORS[team.team] || 'var(--gold)';
   document.getElementById('teamTitle').textContent = team.team + (team.team === MY_TEAM ? ' (you)' : '');
   document.getElementById('teamSub').textContent =
-    'Top 3 by Lock (last ' + FA_LOCK_LAST_N + ' this season) · who to drop · depth-chart fit';
+    'Top 3 by Lock (last ' + FA_LOCK_LAST_N + ' this season) · Hot / smash · who to drop · depth-chart fit';
 
   document.querySelectorAll('.team-chip').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.team === team.team);
   });
+
+  renderStrips();
+  updateFaNotifyBtn();
 
   const rows = filteredList();
   const top = topLockTargets(3);
@@ -958,11 +1328,14 @@ function render(){
       }
       if (a.depthLabel) why += '. Fits <strong>' + escapeHtml(a.depthLabel) + '</strong>.';
       else why += '.';
+      if (a.formLabel) why += ' <span class="tag ' + (a.formHot ? 'hot' : 'rising') + '">'
+        + escapeHtml(a.formLabel) + '</span>';
       return '<article class="fit-card" style="--team-color:' + color + '">'
         + '<p class="rank">Lock target #' + (i + 1) + '</p>'
-        + '<h3 class="name">' + escapeHtml(a.name) + '</h3>'
+        + '<h3 class="name">' + escapeHtml(a.name) + formTagsHtml(a) + '</h3>'
         + '<p class="meta">' + escapeHtml(a.pos) + ' \u00b7 ' + escapeHtml(a.nbaTeam || 'FA')
         + (a.lockOvr != null ? ' \u00b7 Lock ' + Math.round(a.lockOvr) : '')
+        + (a.smashRate != null ? ' \u00b7 Smash ' + Math.round(a.smashRate * 100) + '%' : '')
         + (a.tradeStars != null ? ' \u00b7 ' + (window.LockInDist && LockInDist.formatStars
           ? LockInDist.formatStars(a.tradeStars) : (a.tradeStars + '\u2605')) : '')
         + (a.metric != null ? ' \u00b7 ' + a.metric.toFixed(1) + ' proj' : '')
@@ -986,19 +1359,36 @@ function render(){
     const ageTag = Number.isFinite(a.age) && a.age < 24
       ? '<span class="tag young">Young</span>' : '';
     const rookTag = a.isRookie ? '<span class="tag">Rookie</span>' : '';
+    const watched = isWatched(a.id);
     return '<tr class="' + (team.team === MY_TEAM ? 'mine' : '') + '">'
       + '<td class="rk">' + (i + 1) + '</td>'
-      + '<td class="player">' + escapeHtml(a.name) + ageTag + rookTag
+      + '<td class="player">'
+      + '<button type="button" class="watch-btn' + (watched ? ' on' : '') + '" data-watch="'
+      + escapeHtml(a.id) + '" title="' + (watched ? 'Remove from watchlist' : 'Watch for Hot alerts')
+      + '" aria-label="' + (watched ? 'Unwatch ' : 'Watch ') + escapeHtml(a.name) + '">'
+      + (watched ? '\u2605' : '\u2606') + '</button>'
+      + escapeHtml(a.name) + ageTag + rookTag + formTagsHtml(a)
       + '<span class="sub">' + escapeHtml(a.pos) + ' \u00b7 ' + escapeHtml(a.nbaTeam || 'FA')
       + (a.injuryStatus ? ' \u00b7 ' + escapeHtml(a.injuryStatus) : '')
+      + (a.formAvg != null && a.seasonAvg != null
+        ? ' \u00b7 L' + (a.sampleWindow || FA_LOCK_LAST_N) + ' ' + a.formAvg.toFixed(1)
+          + ' / szn ' + a.seasonAvg.toFixed(1)
+        : '')
       + '</span></td>'
       + lockCellHtml(a)
+      + smashCellHtml(a)
       + '<td class="trade">' + tradeStarsHtml(a.tradeStars) + '</td>'
       + '<td class="role hide-sm">' + escapeHtml(a.role || '—') + '</td>'
       + '<td class="num hide-sm">' + (Number.isFinite(a.age) ? a.age : '\u2014') + '</td>'
       + recCellHtml(a)
       + '</tr>';
   }).join('');
+  body.querySelectorAll('.watch-btn').forEach(btn => {
+    btn.addEventListener('click', ev => {
+      ev.preventDefault();
+      toggleWatch(btn.getAttribute('data-watch'));
+    });
+  });
   if (window.TableSort){
     TableSort.decorateThead(document.querySelector('.board thead'), state.tableSort);
   }
@@ -1227,6 +1617,18 @@ async function load(){
       applySortSelectToState();
       render();
     });
+    const watchOnlyBtn = document.getElementById('watchOnlyBtn');
+    if (watchOnlyBtn){
+      watchOnlyBtn.addEventListener('click', () => {
+        state.watchOnly = !state.watchOnly;
+        render();
+      });
+    }
+    const faNotifyBtn = document.getElementById('faNotifyBtn');
+    if (faNotifyBtn){
+      faNotifyBtn.addEventListener('click', () => { toggleFaNotify(); });
+    }
+    state.notifyOn = faNotifyPref();
     if (window.TableSort){
       TableSort.bindThead(document.querySelector('.board'), () => state.tableSort, next => {
         state.tableSort = next;
@@ -1238,6 +1640,7 @@ async function load(){
 
     document.getElementById('app').hidden = false;
     const withLock = state.agents.filter(a => a.lockOvr != null).length;
+    const hotN = state.agents.filter(a => a.formHot || a.formRising || a.formSmashWatch).length;
     tag.textContent = state.agents.length + ' free agents';
     status.classList.remove('error');
     status.textContent = 'Add / pass with taxi stash (players with <'
@@ -1246,8 +1649,9 @@ async function load(){
       + state.agents.length + ' free agents · ' + withLock + ' with Lock OVR (last '
       + (state.lockLastN || FA_LOCK_LAST_N) + ' this season'
       + (state.lockStatsSeason ? ', ' + state.lockStatsSeason : '')
-      + ') / Trade \u2605.';
+      + ') · ' + hotN + ' Hot/Rising/Smash · smash rate + watchlist alerts.';
     render();
+    processFaWatchAlerts(true);
     if (window.PatioBoysLoader) PatioBoysLoader.signalReady({page: 'free-agents'});
   } catch (e){
     status.classList.add('error');
