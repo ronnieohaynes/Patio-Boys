@@ -342,6 +342,10 @@
   td.player .fp-chip.lock-yellow{color:var(--gold)}
   td.player .fp-chip.lock-green{color:var(--green);border-color:color-mix(in srgb, var(--green) 40%, transparent);
     background:color-mix(in srgb, var(--green) 12%, transparent)}
+  td.player .opp-chip.tip-lock{
+    color:var(--gold);border-color:color-mix(in srgb, var(--gold) 45%, transparent);
+    background:color-mix(in srgb, var(--gold) 12%, transparent);
+  }
   td.player .opp-chip{
     font-family:'IBM Plex Mono',monospace;font-size:10px;font-weight:500;
     color:var(--ink-dim);letter-spacing:.04em;text-transform:uppercase;
@@ -3124,18 +3128,19 @@ function bankClearKind(scored, bank, style, dist, dow, mode){
    when nobody else is likely to top it. Stars/starters with games left wait on
    Bank when on pace; behind 6-before-Fri pace or Fri–Sun they may best-left a
    floor-clear night so open slots aren’t left for weekend scraps. */
-function isBestLeftLock(r, pack, slot, scored, gamesLeft){
+function isBestLeftLock(r, pack, slot, scored, gamesLeft, dow){
   const s = scored != null ? Number(scored) : NaN;
   if (!r || !pack || !slot || !Number.isFinite(s)) return false;
-  if (!clearsAbsoluteMinLock(s)) return false;
+  const day = dow != null && Number.isFinite(Number(dow)) ? Number(dow) : leagueDow();
+  if (!clearsAbsoluteMinLock(s, day)) return false;
   const left = gamesLeft != null ? Number(gamesLeft) : 0;
   const mean = r.dist && r.dist.mean != null ? Number(r.dist.mean) : NaN;
   const style = r.bank && r.bank.style;
   /* On pace midweek: stars only Lock via meetsBank. Behind pace / weekend: best-left OK. */
-  if (left > 0 && isStarBankStyle(style) && !isLockFillPressure(pack)) return false;
+  if (left > 0 && isStarBankStyle(style) && !isLockFillPressure(pack, day)) return false;
   /* Role players: night must already be a plus for THEM before beating rivals.
      Fill pressure: floor-clear is enough (mean gate would block solid scraps). */
-  if (left > 0 && Number.isFinite(mean) && s + 1e-9 < mean && !isLockFillPressure(pack)){
+  if (left > 0 && Number.isFinite(mean) && s + 1e-9 < mean && !isLockFillPressure(pack, day)){
     return false;
   }
   const lab = String(slot.label || '').toUpperCase();
@@ -3895,6 +3900,108 @@ function isBankableNow(r, pack){
   const bank = r && r.bank && r.bank.mark != null ? Number(r.bank.mark) : null;
   return meetsBank(scored, bank, r && r.bank && r.bank.style, r && r.dist,
     null, packWeekPlanMode(pack), rowGamesLeft(r), pack);
+}
+
+/* Within this many FP of tip-day Bank → treat as lock-ready before tip voids
+   (e.g. Reaves 39 vs Bank 41 on Tue → locks by Wed tip). */
+const LOCK_BY_TIP_BANK_EDGE = 2;
+
+function tipDowFromMs(tipMs){
+  if (tipMs == null || !Number.isFinite(Number(tipMs))) return leagueDow();
+  try {
+    if (typeof leagueDow === 'function'){
+      /* Prefer league calendar when tip maps to a known slate day. */
+      const tip = Number(tipMs);
+      const d = new Date(tip);
+      if (Number.isFinite(d.getTime())) return d.getDay();
+    }
+  } catch (e){ /* fall through */ }
+  return leagueDow();
+}
+
+/* Recompute personal Bank as of the next tip’s DOW (fill pressure / day adj). */
+function projectedBankAtTip(r, pack, tipMs){
+  if (!r || !r.dist || !window.LockInDist || typeof LockInDist.lockBankPlan !== 'function'){
+    return r && r.bank ? r.bank : null;
+  }
+  const tipDow = tipDowFromMs(tipMs);
+  const base = (pack && pack.opts) || {};
+  const plan = LockInDist.lockBankPlan(r.dist, Object.assign({}, base, {
+    dow: tipDow,
+    gamesLeft: rowGamesLeft(r),
+    gamesThisWeek: r.scout && r.scout.gamesThisWeek != null
+      ? r.scout.gamesThisWeek
+      : ((r.scout && r.scout.slate) || []).length,
+    injury: r.scout && r.scout.injury
+  }));
+  if (!plan) return r.bank || null;
+  return enforceBankAbsFloor(plan, tipDow);
+}
+
+/* Will this scored night clear Lock by the time next tip starts (and voids it)?
+   Looks ahead: tip-day Bank / fill pressure / best-left, plus a small edge under
+   Bank so near-misses like 39 vs 41 still lock before tip. */
+function willLockByNextTip(r, pack, slot, scored, nowMs){
+  if (!r || !pack || scored == null || !Number.isFinite(Number(scored))) return null;
+  if (!nextTipVoidsPriorNight(r, nowMs)) return null;
+  const tipMs = nextTipMs(r.scout);
+  if (tipMs == null || !tipStillUpcoming(tipMs, nowMs != null ? nowMs : Date.now())) return null;
+  const tipDow = tipDowFromMs(tipMs);
+  const tipBankPlan = projectedBankAtTip(r, pack, tipMs);
+  const tipBank = tipBankPlan && tipBankPlan.mark != null ? Number(tipBankPlan.mark) : null;
+  const style = (tipBankPlan && tipBankPlan.style) || (r.bank && r.bank.style);
+  const gamesLeft = rowGamesLeft(r);
+  const weekMode = packWeekPlanMode(pack);
+  const s = Number(scored);
+  const bankHit = meetsBank(s, tipBank, style, r.dist, tipDow, weekMode, gamesLeft, pack);
+  const bestLeft = !!(slot && isBestLeftLock(r, pack, slot, s, gamesLeft, tipDow));
+  const softFloor = !!(slot && softUnderAbsoluteFloor(s, tipDow)
+    && softFloorLockOk(r, pack, slot, s, openLockSlots(pack)));
+  const gap = (tipBank != null && Number.isFinite(Number(tipBank)))
+    ? (Number(tipBank) - s) : null;
+  const withinEdge = gap != null
+    && gap > 0
+    && gap <= LOCK_BY_TIP_BANK_EDGE + 1e-9
+    && clearsAbsoluteMinLock(s, tipDow)
+    && (isLockFillPressure(pack, tipDow) || isStarBankStyle(style) || bestLeft);
+  const ready = !!(bankHit || bestLeft || softFloor || withinEdge);
+  if (!ready){
+    return {
+      ready: false, tipMs, tipDow, tipBank, bankHit, bestLeft, softFloor, withinEdge, gap
+    };
+  }
+  const next = nextGamePhrase(r.scout, nowMs) || nextGameLabel(r.scout) || 'next tip';
+  let why;
+  if (bankHit){
+    why = bankMeetPhrase(s, tipBank, style, r.dist, tipDow, weekMode, null)
+      + ' by tip';
+  } else if (bestLeft){
+    why = bestLeftLockPhrase(r, pack, slot, s) + ' by tip';
+  } else if (withinEdge){
+    why = formatFp(s) + ' within ' + LOCK_BY_TIP_BANK_EDGE
+      + ' of tip Bank ' + formatFp(tipBank);
+  } else {
+    why = nearFloorPhrase(s, tipDow) + ' by tip';
+  }
+  return {
+    ready: true,
+    tipMs,
+    tipDow,
+    tipBank,
+    bankHit,
+    bestLeft,
+    softFloor,
+    withinEdge,
+    gap,
+    why,
+    phrase: 'locks by ' + next + ' — tip voids prior'
+  };
+}
+
+function lockByTipPhrase(info){
+  if (!info || !info.ready) return '';
+  return ' · ' + info.phrase
+    + (info.why ? (' · ' + info.why) : '');
 }
 
 function isBenchRow(r){
@@ -5204,18 +5311,64 @@ function buildRecRaw(r, pack, opts){
   const clearKind = bankHit
     ? bankClearKind(scored, bank, bankStyle, r.dist, dowNow, weekMode) : null;
   const bestLeft = !bankHit && slot
-    ? isBestLeftLock(r, pack, slot, scored, gamesLeft)
+    ? isBestLeftLock(r, pack, slot, scored, gamesLeft, dowNow)
     : false;
+  const tipLock = scored != null
+    ? willLockByNextTip(r, pack, slot, scored, nowMs)
+    : null;
+  const tipLockReady = !!(tipLock && tipLock.ready);
   const beatOpts = {subjectRow: r, openSlots: open};
-  const softLock = bestLeft || clearKind === 'near';
-  const beatDec = (bankHit || bestLeft) && slot && scored != null
+  const softLock = bestLeft || clearKind === 'near' || (tipLockReady && tipLock.withinEdge);
+  const beatDec = (bankHit || bestLeft || tipLockReady) && slot && scored != null
     ? lockBeatDecision(r, pack, slot, scored, open, softLock)
     : null;
   const beatP = beatDec ? beatDec.rival : null;
-  if ((bankHit || bestLeft) && slot && beatDec && !beatDec.ok){
+
+  function lockByTipRec(whyCore, beatDecUse){
+    const urgency = dayHint ? (' · ' + dayHint) : ' · bank before tip';
+    const curLab = r.slotLabel ? String(r.slotLabel).toUpperCase() : null;
+    const moved = slot && curLab && slot.label !== curLab;
+    const utilLast = slot && isUtilSlotLabel(slot.label) ? ' · UTIL last' : '';
+    const lastSeatsBit = beatDecUse && beatDecUse.utilLastSeats
+      ? ' · last UTIL seats — can\'t start anyone else without forfeit'
+      : '';
+    const moveBit = moved
+      ? (' · use ' + slot.label + (isUtilSlotLabel(curLab) ? ' not UTIL' : ''))
+      : '';
+    const pathBit = bankHit && slot ? lockSlotPathWhy(r, slot, pack, open) : '';
+    const beatBit = slot ? beatProbPhrase(r, pack, slot, scored, beatOpts) : '';
+    const tipBit = lockByTipPhrase(tipLock);
+    const rec = slot
+      ? attachLockSlotMeta({
+        action: 'lock',
+        label: 'Lock · ' + slot.label,
+        reason: whyCore + moveBit + pathBit + beatBit + tipBit + lastSeatsBit + utilLast + urgency,
+        cls: 'rec-lock',
+        beatProb: beatDecUse ? beatDecUse.rival : beatP,
+        beatProbOwn: beatDecUse && beatDecUse.own,
+        lockByTip: tipLock
+      }, slot)
+      : {
+        action: 'lock',
+        label: 'Lock',
+        reason: whyCore + tipBit + urgency,
+        cls: 'rec-lock',
+        lockByTip: tipLock
+      };
+    return rec;
+  }
+
+  if ((bankHit || bestLeft || tipLockReady) && slot && beatDec && !beatDec.ok){
     const whyCore = bankHit
       ? bankMeetPhrase(scored, bank, bankStyle, r.dist, dowNow, weekMode, weekNeed)
-      : bestLeftLockPhrase(r, pack, slot, scored);
+      : (bestLeft
+        ? bestLeftLockPhrase(r, pack, slot, scored)
+        : (tipLock && tipLock.why) || bankMeetPhrase(scored, bank, bankStyle, r.dist, dowNow, weekMode, weekNeed));
+    /* Tip will void a night that clears Lock by tip-time → Lock before tip,
+       even when own-% would otherwise risk the next tip (Reaves 39 → Wed). */
+    if (beatDec.ownOk === false && beatDec.deadline && tipLockReady){
+      return lockByTipRec(whyCore, beatDec);
+    }
     /* High own + next tip voids prior → risk it: tip-order today’s slate
        (or Wait for their next tip), don’t deadline-Lock the bird in hand. */
     if (beatDec.ownOk === false && beatDec.deadline){
@@ -5238,7 +5391,8 @@ function buildRecRaw(r, pack, opts){
             + forfeitLockPhrase(r),
           cls: 'rec-switch',
           beatProb: beatP,
-          beatProbOwn: beatDec.own
+          beatProbOwn: beatDec.own,
+          lockByTip: tipLock
         }, tipRisk, r);
       }
       return {
@@ -5250,7 +5404,8 @@ function buildRecRaw(r, pack, opts){
           + (nextPhrase ? (' · next ' + nextPhrase) : ''),
         cls: 'rec-wait',
         beatProb: beatP,
-        beatProbOwn: beatDec.own
+        beatProbOwn: beatDec.own,
+        lockByTip: tipLock
       };
     }
     return {
@@ -5259,19 +5414,26 @@ function buildRecRaw(r, pack, opts){
       reason: whyCore
         + beatProbPhrase(r, pack, slot, scored, beatOpts)
         + lockBeatWaitReason(beatDec, slot.label, r)
-        + stayStartLockPhrase(r),
+        + stayStartLockPhrase(r)
+        + (tipLockReady ? lockByTipPhrase(tipLock) : ''),
       cls: 'rec-wait',
       beatProb: beatP,
-      beatProbOwn: beatDec.own
+      beatProbOwn: beatDec.own,
+      lockByTip: tipLockReady ? tipLock : null
     };
   }
-  if (bankHit || bestLeft){
-    const urgency = dayHint ? (' · ' + dayHint) : ' · bank now';
+  if (bankHit || bestLeft || tipLockReady){
+    const urgency = tipLockReady
+      ? ' · bank before tip'
+      : (dayHint ? (' · ' + dayHint) : ' · bank now');
     const whyCore = bankHit
       ? bankMeetPhrase(scored, bank, bankStyle, r.dist, dowNow, weekMode, weekNeed)
-      : bestLeftLockPhrase(r, pack, slot, scored);
+      : (bestLeft
+        ? bestLeftLockPhrase(r, pack, slot, scored)
+        : (tipLock && tipLock.why) || bankMeetPhrase(scored, bank, bankStyle, r.dist, dowNow, weekMode, weekNeed));
     /* Chase win: Bank hit is too safe vs Bank/Avg slate — Wait/Switch.
-       Win matters more than last-UTIL seat protection: may forfeit bankable. */
+       Win matters more than last-UTIL seat protection: may forfeit bankable.
+       Tip-void near-locks still chase when behind — win > bird in hand. */
     const chaseWait = chaseWinShouldWait(r, pack, scored, slot, switchOpts);
     if (chaseWait){
       const riskOpts = Object.assign({}, switchOpts, {allowForfeitBankable: true});
@@ -5332,20 +5494,26 @@ function buildRecRaw(r, pack, opts){
         && !lockBeatProbOk(beatDec.rival, softLock)
         ? ' · UTIL open · rivals ok'
         : '';
+      const tipBit = tipLockReady ? lockByTipPhrase(tipLock) : '';
       return attachLockSlotMeta({
         action: 'lock',
         label: 'Lock · ' + slot.label,
-        reason: whyCore + moveBit + pathBit + beatBit + utilOpenBit + lastSeatsBit + utilLast + urgency,
+        reason: whyCore + moveBit + pathBit + beatBit + utilOpenBit + tipBit
+          + lastSeatsBit + utilLast + urgency,
         cls: 'rec-lock',
         beatProb: beatP,
-        beatProbOwn: beatDec && beatDec.own
+        beatProbOwn: beatDec && beatDec.own,
+        lockByTip: tipLockReady ? tipLock : null
       }, slot);
     }
     return {
       action: 'lock',
       label: 'Lock',
-      reason: whyCore + ' · no open slot' + urgency,
-      cls: 'rec-lock'
+      reason: whyCore
+        + (tipLockReady ? lockByTipPhrase(tipLock) : '')
+        + ' · no open slot' + urgency,
+      cls: 'rec-lock',
+      lockByTip: tipLockReady ? tipLock : null
     };
   }
 
@@ -5418,6 +5586,13 @@ function buildRecRaw(r, pack, opts){
         + (scored != null ? (' · ' + formatFp(scored) + ' kept if you stay start') : ''),
       cls: 'rec-sit'
     };
+  }
+
+  /* Scored night will clear Lock by next tip — don’t tip-order away first. */
+  if (tipLockReady && scored != null){
+    const whyCore = (tipLock && tipLock.why)
+      || bankMeetPhrase(scored, bank, bankStyle, r.dist, dowNow, weekMode, weekNeed);
+    return lockByTipRec(whyCore, beatDec);
   }
 
   /* Not locking this night → tip-order may free the slot for an earlier tip.
@@ -6055,6 +6230,15 @@ function slateHtml(r){
   }
 
   if (!r.locked){
+    const tipInfo = r.rec && r.rec.lockByTip;
+    if (tipInfo && tipInfo.ready){
+      chips.push(
+        '<span class="opp-chip tip-lock" title="'
+        + escapeHtml((tipInfo.phrase || 'Locks by next tip')
+          + (tipInfo.why ? (' · ' + tipInfo.why) : ''))
+        + '">Locks by tip</span>'
+      );
+    }
     const nextLbl = nextGameLabel(r.scout);
     if (nextLbl){
       chips.push(
@@ -6999,7 +7183,9 @@ function render(){
     + Math.round(BEAT_PROB_LOCK_BANK * 100) + '% Bank (UTIL overflow can skip rival gate); '
     + 'own ≤' + Math.round(BEAT_PROB_OWN_SOFT * 100) + '% soft / ≤'
     + Math.round(BEAT_PROB_OWN_BANK * 100) + '% Bank even when UTIL is open — high own upside → don’t Lock. '
-    + 'If a next tip will void the scored night, high own means risk it (tip-order / Wait for next tip), not deadline-Lock. '
+    + 'If a next tip will void the scored night, high own usually means risk it (tip-order / Wait for next tip). '
+    + 'Exception: when the night will clear Lock by tip-time (tip-day Bank / fill pressure / within '
+    + LOCK_BY_TIP_BANK_EDGE + ' FP of Bank, or best-left), Rec says Lock before tip instead — “Locks by tip”. '
     + 'Last night bypasses the own gate (fill pressure does not). '
     + 'Leftover rivals: players who fit this slot and have no other open lock path (locking PG @ 35 still leaves G/UTIL for other guards). '
     + 'UTIL is three separate lock-ins banked in order (strongest night = UTIL 1st). '
