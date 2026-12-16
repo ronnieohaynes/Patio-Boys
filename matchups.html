@@ -4427,8 +4427,7 @@ function resolveUniqueSwitchRecs(pack){
       });
     });
     if (!edges.length){
-      uniquifyBenchSwitchIns(pack);
-      syncBenchSwitchIns(pack, new Set(), null);
+      finishBenchSwitchAlignment(pack, new Set(), null);
       return;
     }
     edges.sort((a, b) => b.score - a.score
@@ -4446,8 +4445,7 @@ function resolveUniqueSwitchRecs(pack){
       .filter((r, i, arr) => arr.indexOf(r) === i)
       .filter(r => !starterKeep.has(String(r.pid)));
     if (!losers.length){
-      uniquifyBenchSwitchIns(pack, starterKeep);
-      syncBenchSwitchIns(pack, benchTaken, starterKeep);
+      finishBenchSwitchAlignment(pack, benchTaken, starterKeep);
       return;
     }
     let changed = false;
@@ -4465,8 +4463,7 @@ function resolveUniqueSwitchRecs(pack){
       }
     });
     if (!changed){
-      uniquifyBenchSwitchIns(pack, starterKeep);
-      syncBenchSwitchIns(pack, benchTaken, starterKeep);
+      finishBenchSwitchAlignment(pack, benchTaken, starterKeep);
       return;
     }
   }
@@ -4477,8 +4474,73 @@ function resolveUniqueSwitchRecs(pack){
       claimed.add(String(r.rec.switchPid));
     }
   });
-  uniquifyBenchSwitchIns(pack, null);
-  syncBenchSwitchIns(pack, claimed, null);
+  finishBenchSwitchAlignment(pack, claimed, null);
+}
+
+function finishBenchSwitchAlignment(pack, benchTaken, starterKeep){
+  uniquifyBenchSwitchIns(pack, starterKeep);
+  syncBenchSwitchIns(pack, benchTaken, starterKeep);
+  demoteUnpairedBenchSubs(pack);
+}
+
+/* Bench sub that isn't the starter's own Switch. Starter Wait/Lock holds the seat. */
+function demoteUnpairedBenchSubs(pack){
+  if (!pack || !pack.rows) return;
+  const byId = {};
+  (pack.rows || []).forEach(r => {
+    if (r && r.pid != null) byId[String(r.pid)] = r;
+  });
+  const vacatedUsed = {};
+  (pack.rows || []).forEach(b => {
+    if (!b || !isBenchRow(b) || !b.rec || b.rec.action !== 'switch') return;
+    if (b.rec.switchKind === 'paired') return;
+    const rec = b.rec;
+    if (rec.switchPid){
+      const starter = byId[String(rec.switchPid)];
+      const paired = starter && starter.rec && starter.rec.action === 'switch'
+        && String(starter.rec.switchPid) === String(b.pid);
+      if (paired) return;
+      const name = starter ? shortPlayerName(starter.p) : 'starter';
+      const slot = (starter && starter.slotLabel && starter.slotLabel !== 'BN')
+        ? String(starter.slotLabel).toUpperCase()
+        : (rec.switchInto || 'slot');
+      const hold = starter && starter.rec && starter.rec.label
+        ? starter.rec.label
+        : 'staying';
+      b.rec = {
+        action: 'wait',
+        label: 'Wait',
+        reason: 'Bench · ' + name + ' holding ' + slot + ' (' + hold + ')',
+        cls: 'rec-wait'
+      };
+      return;
+    }
+    const lab = String(rec.switchInto || rec.lockSlotLabel || '').toUpperCase();
+    if (!lab) return;
+    const holders = (pack.rows || []).filter(r => {
+      if (!r || isBenchRow(r) || isIrRow(r) || isTaxiRow(r)) return false;
+      return String(r.slotLabel || '').toUpperCase() === lab;
+    });
+    if (!holders.length) return;
+    const openSeat = holders.find(h => {
+      if (!(h.rec && h.rec.action === 'switch')) return false;
+      const to = h.rec.switchPid != null ? String(h.rec.switchPid) : '';
+      if (to && to !== String(b.pid)) return false;
+      const key = lab + ':' + h.pid;
+      if (vacatedUsed[key]) return false;
+      vacatedUsed[key] = true;
+      return true;
+    });
+    if (openSeat) return;
+    const stay = holders.find(h => !(h.rec && h.rec.action === 'switch')) || holders[0];
+    const hold = stay && stay.rec && stay.rec.label ? stay.rec.label : 'staying';
+    b.rec = {
+      action: 'wait',
+      label: 'Wait',
+      reason: 'Bench · ' + shortPlayerName(stay.p) + ' holding ' + lab + ' (' + hold + ')',
+      cls: 'rec-wait'
+    };
+  });
 }
 
 /* One starter ← one bench In. Keep the strongest claim; demote the rest. */
@@ -5006,7 +5068,11 @@ function buildRecRaw(r, pack, opts){
         action: 'switch',
         label: switchInLabel(over),
         reason: why,
-        cls: 'rec-switch'
+        cls: 'rec-switch',
+        switchPid: String(over.row.pid),
+        switchInto: over.into || null,
+        switchKind: 'bench-in',
+        switchScore: over.score
       };
     }
     /* Bench can’t lock — only starting slots bank. Point them at a start slot. */
@@ -5055,7 +5121,11 @@ function buildRecRaw(r, pack, opts){
             + (dayHint ? (' · ' + dayHint) : ''),
           cls: 'rec-switch',
           beatProb: benchBeatP,
-          beatProbOwn: benchDec && benchDec.own
+          beatProbOwn: benchDec && benchDec.own,
+          switchInto: String(slot.label || '').toUpperCase(),
+          switchKind: 'start-lock',
+          lockSlotIndex: Number(slot.index),
+          lockSlotLabel: String(slot.label || '').toUpperCase()
         };
       }
       return {
@@ -7198,6 +7268,7 @@ function render(){
     + 'Live clock at the top drives tip-relative Recs (in Xm / later today / tipped). '
     + 'While a starter’s game is live, Rec projects FP pace to Bank (wall-clock tip→~2.25h) and holds Switch while on pace; behind-pace can free the slot. '
     + 'Never Switch a bench player in after their tip has started — tip-order / higher-Avg Ins require an upcoming tip. '
+    + 'A bench In / Start-then-Lock only sticks when that starter is Switching them in. If the starter is Wait or Lock, the bench rec matches and Waits. '
     + 'Higher-Avg bench Ins wait through the tip + 25m settle, then the live pace window, so earlier nights keep their shot. '
     + 'Only starting-slot nights can lock — BN / IR / TX never bank (Start then Lock). '
     + 'IR = injured only. Taxi (TX) = swap with BN players in year ≤' + (leagueTaxiYears() + 1) + '. '
