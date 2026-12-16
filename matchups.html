@@ -4483,36 +4483,98 @@ function finishBenchSwitchAlignment(pack, benchTaken, starterKeep){
   demoteUnpairedBenchSubs(pack);
 }
 
-/* Bench sub that isn't the starter's own Switch. Starter Wait/Lock holds the seat. */
+/* Wait/Sit can give the seat to a real bench sub. Lock, already-locked, and a
+   live on-pace night stay. */
+function starterRecCanYieldSeat(starter, pack){
+  if (!starter || isImmovable(starter)) return false;
+  const rec = starter.rec;
+  if (!rec) return true;
+  if (rec.action === 'lock' || rec.action === 'locked' || rec.action === 'switch') return false;
+  const live = typeof livePaceToBank === 'function'
+    ? livePaceToBank(starter, pack, Date.now())
+    : null;
+  if (live && live.live && live.onPace !== false) return false;
+  return rec.action === 'wait' || rec.action === 'sit' || rec.action === 'none';
+}
+
+function promoteStarterToBenchSub(starter, bench){
+  if (!starter || !bench) return;
+  const into = starter.slotLabel && starter.slotLabel !== 'BN'
+    ? String(starter.slotLabel).toUpperCase()
+    : (bench.rec && bench.rec.switchInto) || null;
+  const alt = {row: bench, into: into, kind: 'bench-in'};
+  const inName = shortPlayerName(bench.p);
+  const inTip = nextGamePhrase(bench.scout) || nextGameLabel(bench.scout);
+  const benchWhy = bench.rec && bench.rec.reason ? bench.rec.reason : '';
+  starter.rec = attachSwitchMeta({
+    action: 'switch',
+    label: switchOutLabel(alt),
+    reason: (benchWhy ? (benchWhy + ' · ') : '')
+      + 'start ' + inName
+      + (inTip ? (' (' + inTip + ')') : '')
+      + (into ? (' @ ' + into) : '')
+      + forfeitLockPhrase(starter),
+    cls: 'rec-switch'
+  }, alt, starter);
+  const over = {row: starter, into: into};
+  bench.rec = {
+    action: 'switch',
+    label: switchInLabel(over),
+    reason: 'start @ ' + (into || 'slot')
+      + ' · over ' + shortPlayerName(starter.p)
+      + (inTip ? (' · ' + inTip) : '')
+      + forfeitLockPhrase(starter),
+    cls: 'rec-switch',
+    switchPid: String(starter.pid),
+    switchInto: into,
+    switchKind: 'paired'
+  };
+}
+
+function demoteBenchHold(b, starter, slotLabel){
+  const name = starter ? shortPlayerName(starter.p) : 'starter';
+  const slot = slotLabel
+    || (starter && starter.slotLabel && starter.slotLabel !== 'BN'
+      ? String(starter.slotLabel).toUpperCase()
+      : 'slot');
+  const hold = starter && starter.rec && starter.rec.label
+    ? starter.rec.label
+    : 'staying';
+  b.rec = {
+    action: 'wait',
+    label: 'Wait',
+    reason: 'Bench · ' + name + ' holding ' + slot + ' (' + hold + ')',
+    cls: 'rec-wait'
+  };
+}
+
+/* Unpaired bench subs: if the starter is only Waiting, the slot Switches.
+   Lock / live-on-pace still holds the seat and the bench Waits. */
 function demoteUnpairedBenchSubs(pack){
   if (!pack || !pack.rows) return;
   const byId = {};
   (pack.rows || []).forEach(r => {
     if (r && r.pid != null) byId[String(r.pid)] = r;
   });
+  const benches = (pack.rows || []).filter(b =>
+    b && isBenchRow(b) && b.rec && b.rec.action === 'switch' && b.rec.switchKind !== 'paired'
+  );
+  benches.sort((a, b) => (Number(b.rec.switchScore) || 0) - (Number(a.rec.switchScore) || 0)
+    || String(a.pid).localeCompare(String(b.pid)));
   const vacatedUsed = {};
-  (pack.rows || []).forEach(b => {
-    if (!b || !isBenchRow(b) || !b.rec || b.rec.action !== 'switch') return;
-    if (b.rec.switchKind === 'paired') return;
+  benches.forEach(b => {
+    if (!b.rec || b.rec.action !== 'switch' || b.rec.switchKind === 'paired') return;
     const rec = b.rec;
     if (rec.switchPid){
       const starter = byId[String(rec.switchPid)];
       const paired = starter && starter.rec && starter.rec.action === 'switch'
         && String(starter.rec.switchPid) === String(b.pid);
       if (paired) return;
-      const name = starter ? shortPlayerName(starter.p) : 'starter';
-      const slot = (starter && starter.slotLabel && starter.slotLabel !== 'BN')
-        ? String(starter.slotLabel).toUpperCase()
-        : (rec.switchInto || 'slot');
-      const hold = starter && starter.rec && starter.rec.label
-        ? starter.rec.label
-        : 'staying';
-      b.rec = {
-        action: 'wait',
-        label: 'Wait',
-        reason: 'Bench · ' + name + ' holding ' + slot + ' (' + hold + ')',
-        cls: 'rec-wait'
-      };
+      if (starter && starterRecCanYieldSeat(starter, pack)){
+        promoteStarterToBenchSub(starter, b);
+        return;
+      }
+      demoteBenchHold(b, starter, rec.switchInto);
       return;
     }
     const lab = String(rec.switchInto || rec.lockSlotLabel || '').toUpperCase();
@@ -4531,15 +4593,18 @@ function demoteUnpairedBenchSubs(pack){
       vacatedUsed[key] = true;
       return true;
     });
-    if (openSeat) return;
-    const stay = holders.find(h => !(h.rec && h.rec.action === 'switch')) || holders[0];
-    const hold = stay && stay.rec && stay.rec.label ? stay.rec.label : 'staying';
-    b.rec = {
-      action: 'wait',
-      label: 'Wait',
-      reason: 'Bench · ' + shortPlayerName(stay.p) + ' holding ' + lab + ' (' + hold + ')',
-      cls: 'rec-wait'
-    };
+    if (openSeat){
+      promoteStarterToBenchSub(openSeat, b);
+      return;
+    }
+    const yielder = holders.find(h => starterRecCanYieldSeat(h, pack));
+    if (yielder){
+      promoteStarterToBenchSub(yielder, b);
+      return;
+    }
+    const stay = holders.find(h => h.rec && (h.rec.action === 'lock' || h.rec.action === 'locked'))
+      || holders[0];
+    demoteBenchHold(b, stay, lab);
   });
 }
 
@@ -7268,7 +7333,7 @@ function render(){
     + 'Live clock at the top drives tip-relative Recs (in Xm / later today / tipped). '
     + 'While a starter’s game is live, Rec projects FP pace to Bank (wall-clock tip→~2.25h) and holds Switch while on pace; behind-pace can free the slot. '
     + 'Never Switch a bench player in after their tip has started — tip-order / higher-Avg Ins require an upcoming tip. '
-    + 'A bench In / Start-then-Lock only sticks when that starter is Switching them in. If the starter is Wait or Lock, the bench rec matches and Waits. '
+    + 'A bench In turns a Waiting starter into Switch for that same slot. Lock and a live on-pace night still hold the seat. '
     + 'Higher-Avg bench Ins wait through the tip + 25m settle, then the live pace window, so earlier nights keep their shot. '
     + 'Only starting-slot nights can lock — BN / IR / TX never bank (Start then Lock). '
     + 'IR = injured only. Taxi (TX) = swap with BN players in year ≤' + (leagueTaxiYears() + 1) + '. '
