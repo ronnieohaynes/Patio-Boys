@@ -3136,11 +3136,18 @@ function isBestLeftLock(r, pack, slot, scored, gamesLeft, dow){
   const left = gamesLeft != null ? Number(gamesLeft) : 0;
   const mean = r.dist && r.dist.mean != null ? Number(r.dist.mean) : NaN;
   const style = r.bank && r.bank.style;
-  /* On pace midweek: stars only Lock via meetsBank. Behind pace / weekend: best-left OK. */
-  if (left > 0 && isStarBankStyle(style) && !isLockFillPressure(pack, day)) return false;
+  const bank = r.bank && r.bank.mark != null ? Number(r.bank.mark) : NaN;
+  /* Stars/starters with games left wait on Bank. Fill pressure does not turn a
+     star dud into a Lock — Giannis 33 vs Bank 53 / avg 48 stays Wait. */
+  if (left > 0 && isStarBankStyle(style)){
+    if (!isLockFillPressure(pack, day)) return false;
+    if (Number.isFinite(bank) && s + 1e-9 < bank - BEST_LEFT_STAR_BANK_GAP) return false;
+    if (Number.isFinite(mean) && s + 1e-9 < mean) return false;
+  }
   /* Role players: night must already be a plus for THEM before beating rivals.
      Fill pressure: floor-clear is enough (mean gate would block solid scraps). */
-  if (left > 0 && Number.isFinite(mean) && s + 1e-9 < mean && !isLockFillPressure(pack, day)){
+  if (left > 0 && Number.isFinite(mean) && s + 1e-9 < mean && !isLockFillPressure(pack, day)
+    && !isStarBankStyle(style)){
     return false;
   }
   const lab = String(slot.label || '').toUpperCase();
@@ -3680,6 +3687,8 @@ function nextTipMs(scout){
    Roster-plan need/lock is display-only — Rec does NOT raise Bank ≥ to that flat
    bar (was forcing everyone to ~40 while chasing). */
 const BANK_CLOSE_STAR_FP = 1;
+/* Star/starter best-left under fill pressure: stay within this of Bank. */
+const BEST_LEFT_STAR_BANK_GAP = 4;
 /* 10 lock slots — hit this many before Friday so Fri–Sun aren’t forced scraps. */
 const LOCK_PACE_BEFORE_FRI = 6;
 
@@ -3964,7 +3973,9 @@ function willLockByNextTip(r, pack, slot, scored, nowMs){
     && gap <= LOCK_BY_TIP_BANK_EDGE + 1e-9
     && clearsAbsoluteMinLock(s, tipDow)
     && (isLockFillPressure(pack, tipDow) || isStarBankStyle(style) || bestLeft);
-  const ready = !!(bankHit || bestLeft || softFloor || withinEdge);
+  /* Best-left alone is not a tip Lock. Near-Bank / Bank hit / soft floor only
+     (Reaves 39 vs 41). A star dud like 33 vs 53 stays Wait even if PF is thin. */
+  const ready = !!(bankHit || softFloor || withinEdge);
   if (!ready){
     return {
       ready: false, tipMs, tipDow, tipBank, bankHit, bestLeft, softFloor, withinEdge, gap
@@ -3975,8 +3986,6 @@ function willLockByNextTip(r, pack, slot, scored, nowMs){
   if (bankHit){
     why = bankMeetPhrase(s, tipBank, style, r.dist, tipDow, weekMode, null)
       + ' by tip';
-  } else if (bestLeft){
-    why = bestLeftLockPhrase(r, pack, slot, s) + ' by tip';
   } else if (withinEdge){
     why = formatFp(s) + ' within ' + LOCK_BY_TIP_BANK_EDGE
       + ' of tip Bank ' + formatFp(tipBank);
@@ -7320,7 +7329,8 @@ function render(){
     + Math.round(BEAT_PROB_OWN_BANK * 100) + '% Bank even when UTIL is open — high own upside → don’t Lock. '
     + 'If a next tip will void the scored night, high own usually means risk it (tip-order / Wait for next tip). '
     + 'Exception: when the night will clear Lock by tip-time (tip-day Bank / fill pressure / within '
-    + LOCK_BY_TIP_BANK_EDGE + ' FP of Bank, or best-left), Rec says Lock before tip instead — “Locks by tip”. '
+    + LOCK_BY_TIP_BANK_EDGE + ' FP of Bank), Rec says Lock before tip instead — “Locks by tip”. '
+    + 'A star dud far under Bank (Giannis 33 vs 53) stays Wait even if that slot has no better path. '
     + 'Last night bypasses the own gate (fill pressure does not). '
     + 'Leftover rivals: players who fit this slot and have no other open lock path (locking PG @ 35 still leaves G/UTIL for other guards). '
     + 'UTIL is three separate lock-ins banked in order (strongest night = UTIL 1st). '
