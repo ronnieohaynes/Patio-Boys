@@ -3312,10 +3312,10 @@ function lockSlotPathScore(r, slot, pack, openSlots){
   const uniqueEdge = rival == null ? (500 + my) : (my - rival);
   const rivals = unlockedSlotRivals(pack, lab, r && r.pid, rivalOpts);
   const scarcity = 1 / (1 + rivals.length);
-  const keep = r && r.slot != null && Number(r.slot) === Number(slot.index) ? 1 : 0;
   const steal = lockSlotStealPenalty(r, slot, pack, open);
-  /* Tier dominates; exclusive-alt steal; then unique edge; scarcity. */
-  return tier * 1e6 - steal + uniqueEdge * 1e3 + scarcity * 100 + keep;
+  /* Tier dominates; yield only to a higher locking night; then unique edge; scarcity.
+     The seat they started in does not pick the lock slot. */
+  return tier * 1e6 - steal + uniqueEdge * 1e3 + scarcity * 100;
 }
 
 /* Short Rec reason: why this slot over another open fit (scarce C, etc.). */
@@ -3359,15 +3359,6 @@ function preferSlotForPlayer(p, openSlots, pack, row){
     eligible.sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
     return eligible[0];
   }
-  /* Lock the night in the seat he already holds when that seat is open.
-     Hopping George SF → SG does not raise the week. */
-  const curIdx = row.slot != null && row.slot !== 'BN' ? Number(row.slot) : null;
-  if (Number.isFinite(curIdx)){
-    const current = eligible.find(s => Number(s.index) === curIdx);
-    if (current && lockSlotStealPenalty(row, current, pack, openSlots) === 0){
-      return current;
-    }
-  }
   eligible.sort((a, b) =>
     lockSlotPathScore(row, b, pack, openSlots) - lockSlotPathScore(row, a, pack, openSlots)
     || String(a.label).localeCompare(String(b.label))
@@ -3407,21 +3398,17 @@ function resolveUniqueLockSlotRecs(pack){
       if (!r || !recClaimsLockSlot(r.rec)) return;
       const idx = Number(r.rec.lockSlotIndex);
       const lab = String(r.rec.lockSlotLabel || '').toUpperCase();
-      const curIdx = r.slot != null && r.slot !== 'BN' ? Number(r.slot) : null;
-      const keep = Number.isFinite(curIdx) && curIdx === idx;
       const scored = latestLockableFp(r);
       edges.push({
         row: r,
         slotIndex: idx,
         slotLabel: lab,
-        keep: keep,
         score: Number.isFinite(scored) ? scored : -1
       });
     });
     if (!edges.length) return;
     edges.sort((a, b) =>
-      (b.keep ? 1 : 0) - (a.keep ? 1 : 0)
-      || b.score - a.score
+      b.score - a.score
       || String(a.row.pid).localeCompare(String(b.row.pid)));
     const slotTaken = new Set();
     const winnerKeep = new Set();
