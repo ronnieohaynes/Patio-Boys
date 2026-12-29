@@ -3359,6 +3359,15 @@ function preferSlotForPlayer(p, openSlots, pack, row){
     eligible.sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
     return eligible[0];
   }
+  /* Lock the night in the seat he already holds when that seat is open.
+     Hopping George SF → SG does not raise the week. */
+  const curIdx = row.slot != null && row.slot !== 'BN' ? Number(row.slot) : null;
+  if (Number.isFinite(curIdx)){
+    const current = eligible.find(s => Number(s.index) === curIdx);
+    if (current && lockSlotStealPenalty(row, current, pack, openSlots) === 0){
+      return current;
+    }
+  }
   eligible.sort((a, b) =>
     lockSlotPathScore(row, b, pack, openSlots) - lockSlotPathScore(row, a, pack, openSlots)
     || String(a.label).localeCompare(String(b.label))
