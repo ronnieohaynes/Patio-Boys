@@ -3338,9 +3338,9 @@ function lockSlotPathScore(r, slot, pack, openSlots){
   const scarcity = 1 / (1 + rivals.length);
   const steal = lockSlotStealPenalty(r, slot, pack, open);
   const crowd = lockSlotCrowdCost(r, slot, pack, open);
-  /* Tier and a higher locking night dominate. Flex cost beats "no rival
-     at PF" so a PF/SF/SG does not take PF. Start seat does not pick. */
-  return tier * 1e6 - steal - crowd * 2e5 + uniqueEdge * 1e3 + scarcity * 100;
+  /* Tier and a higher locking night dominate. Flex cost must beat uniqueEdge
+     (~5e5) or PF still wins when it has no leftover rival. */
+  return tier * 1e6 - steal - crowd * 1e6 + uniqueEdge * 1e3 + scarcity * 100;
 }
 
 /* Short Rec reason: why this slot over another open fit (scarce C, etc.). */
