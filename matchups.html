@@ -3400,11 +3400,15 @@ function preferSlotForPlayer(p, openSlots, pack, row){
     eligible.sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
     return eligible[0];
   }
-  eligible.sort((a, b) =>
+  /* UTIL only after every primary/flex seat this player fits is taken.
+     Crowd cost chooses among those seats; it must not push a lock to UTIL. */
+  const nonUtil = eligible.filter(s => !isUtilSlotLabel(s.label));
+  const pool = nonUtil.length ? nonUtil : eligible;
+  pool.sort((a, b) =>
     lockSlotPathScore(row, b, pack, openSlots) - lockSlotPathScore(row, a, pack, openSlots)
     || String(a.label).localeCompare(String(b.label))
     || a.index - b.index);
-  return eligible[0];
+  return pool[0];
 }
 
 /* Where Rec should bank this player: scarce primary path first among
